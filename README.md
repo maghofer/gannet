@@ -182,10 +182,13 @@ protect against someone who alters data on purpose.
 
 **Interruptions.** gannet writes every step of every file to a journal. On the next
 start, it compares the journal with the disk and hashes files again where the journal
-alone cannot settle it. A file that was partly copied continues from its last checkpoint,
-which gannet makes about every 10 seconds, and the final hash still covers the whole
-file. The tests simulate a crash and a power loss after every single operation, and check
-that no incomplete file ever has its real name.
+alone cannot settle it. A file that was partly copied continues from its last
+checkpoint, which gannet makes about every 10 seconds, and the final hash still covers
+the whole file. On a share, gannet does not wait for the server's disks at each
+checkpoint, only at the end of the file. If the server itself crashed and lost data, the
+hash shows it, and running the copy again fetches the file from the start. The tests
+simulate a crash and a power loss after every single operation, and check that no
+incomplete file ever has its real name.
 
 **Moving.** **Move** (`--move`) works for files on this PC. An original is deleted only
 when nothing in the copy failed, its own copy was verified and is still there, and the
