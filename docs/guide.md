@@ -365,9 +365,9 @@ save everything; a refused value shows its reason under its field, and a
 change that needs a restart says so, with the `gannet-agent service stop` /
 `start` commands when the agent is a service.
 
-**Settings** also says what the background agent does by itself. On Windows, a switch
-starts it when you log in; it is the same as the box in Setup, and an update leaves it as
-it is. **Quit gannet** stops the agent and closes the window, and asks first if that
+**Settings** also says what the background agent does by itself. On Windows and on a Mac, a
+switch starts it when you log in. On Windows it is the same as the box in Setup, and an
+update leaves it as it is; for the Mac, see [macOS](#macos). **Quit gannet** stops the agent and closes the window, and asks first if that
 interrupts something. Copies to this PC go on when gannet starts again. An agent that runs
 as a Windows service is started and stopped by Windows instead. On a Mac the button is
 called **Quit and stop the agent**: **Quit gannet** in the menu bar (Cmd+Q) and closing
@@ -616,3 +616,40 @@ sudo firewall-cmd --reload
 
 With ufw (Ubuntu, Debian, when `sudo ufw status` says active):
 `sudo ufw allow 7700/tcp` and `sudo ufw allow 5353/udp`.
+
+### macOS
+
+Nobody has tried this part on a real Mac yet. Please
+[tell us](https://github.com/maghofer/gannet/issues) what works and what doesn't.
+
+**A Mac you log in to:** switch on **Start when I log in** in Settings, under
+**Background agent**. It is off at first. gannet has to be in Applications for this, not
+on the disk image.
+
+- The switch writes `~/Library/LaunchAgents/io.github.maghofer.gannet.agent.plist`, which
+  macOS reads at each login. Turning it off deletes that file. Do that before you delete
+  gannet.
+- From macOS 13 on, gannet is also listed in System Settings › General › Login Items. If
+  it is off there, the agent doesn't start, although gannet's switch still shows on.
+- From macOS 15 on, macOS asks whether gannet may find devices on your local network.
+  Without that, gannet can't find or reach other PCs. The choice is in System Settings ›
+  Privacy & Security › Local Network.
+- The log is `~/Library/Logs/gannet-agent.log`.
+
+**A Mac without a screen:** `io.github.maghofer.gannet.daemon.plist`, in the `.tar.gz` for
+macOS, starts the agent with the Mac, before anyone logs in. The commands to install and
+remove it are inside. The agent runs as your account, so copies belong to you, and
+`gannet` works in a terminal and over SSH as usual.
+
+- Download the `.tar.gz` with `curl -LO`. macOS may block programs that were
+  downloaded with a browser, as gannet isn't signed.
+- To let other PCs copy from this Mac and send to it, put `listen = "0.0.0.0:7700"` into
+  `~/.local/state/gannet/settings.toml` and restart the agent:
+  `sudo launchctl kickstart -k system/io.github.maghofer.gannet.daemon`.
+- To copy from or to external disks, network shares, Desktop, Documents or Downloads, add
+  `/usr/local/bin/gannet-agent` in System Settings › Privacy & Security › Full Disk
+  Access. macOS can't ask you for this while nobody is logged in. It may be needed again
+  after an update.
+- With FileVault on, the Mac waits for a password after it starts, and the agent with it.
+- The log is `/Library/Logs/gannet-agent.log`.
+- Don't use this together with **Start when I log in**: only one agent can run per account.

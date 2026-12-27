@@ -1733,6 +1733,10 @@ pub fn start_hint(service: Option<&str>) -> (String, Option<String>) {
             ),
             None,
         ),
+        None if cfg!(target_os = "macos") => (
+            format!("Start gannet-agent on this Mac, or open gannet again. {RECONNECTS}"),
+            None,
+        ),
         None => (
             format!(
                 "Start gannet-agent on this PC, or its systemd unit with \"systemctl start \

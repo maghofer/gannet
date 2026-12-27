@@ -107,7 +107,7 @@ jobs:
           name="gannet-${GITHUB_REF_NAME}-macos-arm64"
           mkdir -p "dist/$name"
           cp target/release/gannet-gui target/release/gannet-agent target/release/gannet \
-            README.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+            contrib/io.github.maghofer.gannet.daemon.plist README.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -rf "dist/$name"
       - uses: actions/upload-artifact@v4
