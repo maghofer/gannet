@@ -35,8 +35,8 @@ const SLOW_WAIT: u64 = 400_000;
 /// longer fit for the rest.
 const MOST_FAILURES: u32 = 32;
 
-/// When a writer makes a file's `.partial` durable, and whether it reads
-/// finished files back.
+/// When a writer makes a point to continue a file's `.partial` from, and
+/// whether it reads finished files back.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Checkpoints {
     /// Files at least this large: every `every` bytes.
