@@ -92,3 +92,27 @@ async fn it_stops_in_the_middle_of_a_copy_and_goes_on_later() {
     client.quit(QuitRequest {}).await.unwrap();
     assert!(agent.wait().unwrap().success());
 }
+
+/// systemd and launchd end a program with this signal, at logout for example.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_stops_properly_when_the_system_ends_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ep = Endpoint(tmp.path().join("a.sock"));
+    let (mut agent, _client) = start(&tmp.path().join("state"), &ep).await;
+    let sent = Command::new("kill")
+        .args(["-TERM", &agent.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let until = Instant::now() + Duration::from_secs(20);
+    while agent.try_wait().unwrap().is_none() {
+        if Instant::now() > until {
+            agent.kill().unwrap();
+            panic!("the agent still runs");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Killed by the signal, it would have no exit code.
+    assert_eq!(agent.wait().unwrap().code(), Some(0));
+}

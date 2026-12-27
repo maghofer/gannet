@@ -93,6 +93,10 @@ The `.tar.gz` has the same programs as separate files.
 > [check a download yourself](docs/guide.md#settings-and-who-may-use-the-agent) with the
 > signed list of checksums on each release.
 
+**On a PC without a screen**, gannet can start with the PC, and no terminal has to stay
+open. The guide has the steps for [Linux](docs/guide.md#linux),
+[macOS](docs/guide.md#macos) and [Windows](docs/guide.md#windows).
+
 **From source**, with the Rust toolchain that `rust-toolchain.toml` names and, on Linux,
 [these packages](docs/development.md#build-and-test):
 
@@ -108,7 +112,7 @@ for sending. These copies are encrypted, which needs gannet 0.9.0 or newer on bo
 
 A firewall must let TCP port 7700 through, and UDP port 5353 for the PCs to find each
 other. On Linux, the window tells you if firewalld or ufw may be in the way, and offers to
-open the ports. You can also [do it by hand](docs/guide.md#linux).
+open the ports. You can also [do it by hand](docs/guide.md#open-the-ports-by-hand).
 
 **Settings** in the window holds the rest. `gannet info` shows where the settings file is.
 

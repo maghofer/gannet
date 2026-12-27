@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+launchd file that starts the gannet agent with the Mac, before anyone logs in.
+For a Mac that you use with a screen, switch on "Start when I log in" in
+gannet's Settings instead. This file has only had a short test on one of
+GitHub's Macs.
+
+Install, in the folder of the unpacked gannet-…-macos-arm64.tar.gz:
+  sudo mkdir -p /usr/local/bin
+  sudo install -m 755 gannet-agent gannet /usr/local/bin/
+  mkdir -p ~/Library/Logs
+  sed "s|YOUR_USER|$(id -un)|; s|YOUR_HOME|$HOME|" io.github.maghofer.gannet.daemon.plist > /tmp/gannet.plist
+  sudo install -m 644 -o root -g wheel /tmp/gannet.plist \
+    /Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist
+  sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist
+
+Remove:
+  sudo launchctl bootout system/io.github.maghofer.gannet.daemon
+  sudo rm /Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist
+
+Settings, log and what macOS may ask for: docs/guide.md, "macOS".
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.github.maghofer.gannet.daemon</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/gannet-agent</string>
+    </array>
+    <!-- The account whose files it copies, and who may use it. -->
+    <key>UserName</key>
+    <string>YOUR_USER</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Started again after a crash, but not after it was asked to stop. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <!-- Copies are not slowed down as background work. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <!-- Time to wind copies down, so that the next start continues them. -->
+    <key>ExitTimeOut</key>
+    <integer>40</integer>
+    <!-- That account has to be able to write there, or nothing starts. -->
+    <key>StandardOutPath</key>
+    <string>YOUR_HOME/Library/Logs/gannet-agent.log</string>
+    <key>StandardErrorPath</key>
+    <string>YOUR_HOME/Library/Logs/gannet-agent.log</string>
+</dict>
+</plist>

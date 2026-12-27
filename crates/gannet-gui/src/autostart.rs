@@ -35,6 +35,25 @@ pub fn set_at_logon(on: bool) -> std::io::Result<()> {
     gannet_sys::logon::set(LOGON_NAME, &format!("\"{}\" --start-agent", exe.display()))
 }
 
+/// Whether the agent starts when this user logs in.
+#[cfg(target_os = "macos")]
+pub fn at_logon() -> bool {
+    std::env::home_dir().is_some_and(|home| crate::launch_agent::is_on(&home))
+}
+
+/// Start it at each login from now on, or no longer. One that runs goes on.
+#[cfg(target_os = "macos")]
+pub fn set_at_logon(on: bool) -> std::io::Result<()> {
+    let home =
+        std::env::home_dir().ok_or_else(|| std::io::Error::other("your home folder is unknown"))?;
+    if !on {
+        return crate::launch_agent::turn_off(&home);
+    }
+    let agent = bundled_agent()
+        .ok_or_else(|| std::io::Error::other("there is no gannet-agent beside this program"))?;
+    crate::launch_agent::turn_on(&home, &agent)
+}
+
 /// How long to wait for a started agent to answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 

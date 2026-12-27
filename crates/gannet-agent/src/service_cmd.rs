@@ -96,8 +96,8 @@ pub use windows::run;
 #[cfg(not(windows))]
 pub fn run(_: ServiceCmd) -> anyhow::Result<()> {
     anyhow::bail!(
-        "`gannet-agent service` is for Windows; on Linux install the systemd unit \
-         (contrib/gannet-agent.service, see docs/guide.md)"
+        "`gannet-agent service` is for Windows; on Linux install the systemd unit, on a Mac \
+         the launchd file (both in contrib, see docs/guide.md)"
     )
 }
 

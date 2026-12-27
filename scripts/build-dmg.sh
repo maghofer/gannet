@@ -67,6 +67,7 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>CFBundleVersion</key><string>${version#v}</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>gannet finds your other PCs and copies files from and to them.</string>
 </dict>
 </plist>
 EOF

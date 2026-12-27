@@ -27,7 +27,8 @@ struct Cli {
 #[derive(Debug, clap::Subcommand)]
 enum Cmd {
     /// Run as a Windows service: install, uninstall, start, stop, status.
-    /// (On Linux, use the systemd unit; see docs/guide.md.)
+    /// (On Linux, use the systemd unit, on a Mac the launchd file; see
+    /// docs/guide.md.)
     #[command(subcommand)]
     Service(service_cmd::ServiceCmd),
 }
@@ -165,11 +166,23 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-/// In a console: until Ctrl+C.
+/// In a console: until Ctrl+C. launchd and systemd ask with a signal of their
+/// own, which would otherwise end the agent in the middle of its copies.
 fn run_console(args: Args) -> anyhow::Result<()> {
     tokio::runtime::Runtime::new()?.block_on(run_agent(
         args,
         async {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{SignalKind, signal};
+                if let Ok(mut asked) = signal(SignalKind::terminate()) {
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = asked.recv() => {}
+                    }
+                    return;
+                }
+            }
             let _ = tokio::signal::ctrl_c().await;
         },
         gannet_agent::ErrorSink::default(),

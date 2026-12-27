@@ -26,6 +26,8 @@ pub mod files_tree;
 pub mod firewall;
 pub mod job_detail;
 pub mod jobs_view;
+#[cfg(unix)]
+pub mod launch_agent;
 pub mod model;
 pub mod new_copy;
 pub mod one_window;

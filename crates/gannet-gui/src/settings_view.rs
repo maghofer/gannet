@@ -758,10 +758,14 @@ impl SettingsPanel {
         // Windows starts and stops a service.
         let service = self.info.as_ref().map(|i| i.service.as_str());
         let service = service.filter(|s| !s.is_empty());
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let at_logon = service.is_none().then(|| {
             Checkbox::new("settings-agent-logon")
-                .label("Start when I log in to Windows")
+                .label(if cfg!(windows) {
+                    "Start when I log in to Windows"
+                } else {
+                    "Start when I log in"
+                })
                 .checked(crate::autostart::at_logon())
                 .on_click(cx.listener(|this, on: &bool, _, cx| {
                     let done = crate::autostart::set_at_logon(*on);
@@ -769,7 +773,7 @@ impl SettingsPanel {
                     cx.notify();
                 }))
         });
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let at_logon = None::<Checkbox>;
         let awake = self.keep_awake.map(|on| {
             Checkbox::new("settings-keep-awake")
