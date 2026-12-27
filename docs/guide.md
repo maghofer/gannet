@@ -637,14 +637,28 @@ on the disk image.
 - The log is `~/Library/Logs/gannet-agent.log`.
 
 **A Mac without a screen:** `io.github.maghofer.gannet.daemon.plist`, in the `.tar.gz` for
-macOS, starts the agent with the Mac, before anyone logs in. The commands to install and
-remove it are inside. The agent runs as your account, so copies belong to you, and
-`gannet` works in a terminal and over SSH as usual.
+macOS, starts the agent with the Mac, before anyone logs in. No terminal has to stay open.
+The agent runs as your account, so copies belong to you, and `gannet` works in a terminal
+and over SSH as usual.
 
-- Download the `.tar.gz` with `curl -LO`. macOS may block programs that were
-  downloaded with a browser, as gannet isn't signed.
-- To let other PCs copy from this Mac and send to it, put `listen = "0.0.0.0:7700"` into
-  `~/.local/state/gannet/settings.toml` and restart the agent:
+1. Download the `.tar.gz` with `curl -LO` and unpack it. macOS may block programs that were
+   downloaded with a browser, as gannet isn't signed.
+2. To let other PCs copy from this Mac and send to it, make its settings first (this
+   replaces settings that are there):
+
+   ```sh
+   mkdir -p ~/gannet ~/.local/state/gannet
+   printf 'listen = "0.0.0.0:7700"\nreceive_folder = "%s/gannet"\n' "$HOME" > ~/.local/state/gannet/settings.toml
+   ```
+
+   What you accept then goes to `gannet` in your home folder. Normally it goes to Downloads,
+   which macOS protects.
+3. Run the commands in the file, in the unpacked folder. The commands to remove it are
+   there too.
+
+Good to know:
+
+- After a change to the settings file, restart the agent:
   `sudo launchctl kickstart -k system/io.github.maghofer.gannet.daemon`.
 - To copy from or to external disks, network shares, Desktop, Documents or Downloads, add
   `/usr/local/bin/gannet-agent` in System Settings › Privacy & Security › Full Disk
