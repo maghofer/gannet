@@ -1592,19 +1592,24 @@ impl RemoteView {
                 )
         });
         let encrypt_row = self.encrypts().map(|on| {
-            let help = "Off: copies are encrypted only if the other PC wants it";
-            h_flex()
+            let help = if on {
+                "Turn off only on wired networks you fully trust"
+            } else {
+                "Off: copies are encrypted only if the other PC wants it"
+            };
+            let row = h_flex()
                 .id("encrypt-settings")
                 .test_support()
                 .gap_2()
                 .min_w_0()
+                .tooltip(|window, cx| {
+                    Tooltip::new(ENCRYPT_TRADEOFF)
+                        .max_w(px(420.))
+                        .build(window, cx)
+                })
                 .child(
                     Checkbox::new("encrypt")
                         .label("Only copy encrypted")
-                        .tooltip(
-                            "Nobody on the network can read what is copied between this PC \
-                             and others.",
-                        )
                         .checked(on)
                         .disabled(self.saving_receive)
                         .on_click(cx.listener(|this, checked: &bool, window, cx| {
@@ -1617,18 +1622,18 @@ impl RemoteView {
                             );
                         })),
                 )
-                .when(!on, |this| {
-                    this.child(
-                        div()
-                            .id("encrypt-help")
-                            .test_support()
-                            .aria_label(help)
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(dim)
-                            .child(help),
-                    )
-                })
+                .child(
+                    div()
+                        .id("encrypt-help")
+                        .test_support()
+                        .aria_label(help)
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(dim)
+                        .child(help),
+                );
+            // Only as wide as its content, and so is the place for the tooltip.
+            h_flex().min_w_0().child(row)
         });
         let body = v_flex()
             .px_2()
@@ -1771,6 +1776,10 @@ impl RemoteView {
 
 /// The width of the labels in This PC.
 const SETTING: gpui_kit::Pixels = px(110.);
+/// What switching encryption off gains and loses.
+const ENCRYPT_TRADEOFF: &str = "Nobody on the network can read what is copied between this PC \
+     and others. It costs processor time, but hardly any speed up to 10 Gbit/s. On faster \
+     networks, copies can be quicker without it, if the other PC has it off too.";
 /// The widths of the tables on this page.
 const MARK: gpui_kit::Pixels = px(24.);
 const SYSTEM: gpui_kit::Pixels = px(84.);

@@ -1611,7 +1611,7 @@ impl AgentService {
 
     /// Whether this PC only uses encrypted connections to others.
     fn encrypts(&self) -> bool {
-        lock(&self.inner.settings).encrypt
+        lock(&self.inner.settings).encrypts()
     }
 
     /// Tell all that talk to other PCs whether to encrypt.
@@ -3791,7 +3791,11 @@ impl Agent for AgentService {
                 receive_folder: (!r.receive_folder.trim().is_empty())
                     .then(|| PathBuf::from(r.receive_folder.trim())),
                 ask_receive_folder: r.ask_receive_folder,
-                encrypt: r.encrypt.unwrap_or(current.encrypt),
+                // Written down only once it was changed.
+                encrypt: match r.encrypt {
+                    Some(on) if on != current.encrypts() => Some(on),
+                    _ => current.encrypt,
+                },
             };
             next.save(&self.inner.settings_path)
                 .map_err(|e| Status::internal(e.to_string()))?;
@@ -4321,7 +4325,7 @@ fn to_api(s: &Settings) -> AgentSettings {
             .map(display_path)
             .unwrap_or_default(),
         ask_receive_folder: s.ask_receive_folder,
-        encrypt: Some(s.encrypt),
+        encrypt: Some(s.encrypts()),
         keep_awake: Some(s.keep_awake != Some(false)),
         ..Default::default()
     }

@@ -494,7 +494,7 @@ impl Agent for FakeAgent {
                 path: "/reel".into(),
                 ..Default::default()
             }],
-            encrypt: Some(false),
+            encrypt: Some(true),
             keep_awake: Some(true),
             ..Default::default()
         }))
@@ -2688,16 +2688,16 @@ async fn the_remote_tab_lists_nearby_pcs_and_switches_visibility(cx: &mut TestAp
     });
     assert!(shown(cx, handle, "receive-settings"));
 
-    // Encryption is off until it is switched on, which is saved at once.
-    assert!(label_of(cx, handle, "encrypt-help").starts_with("Off"));
+    // Encryption is on until it is switched off, which is saved at once.
+    assert!(label_of(cx, handle, "encrypt-help").starts_with("Turn off only"));
     click(cx, handle, "encrypt");
     wait_until(cx, "the saved setting", |cx| {
-        cx.read(|cx| remote.read(cx).encrypts() == Some(true))
+        cx.read(|cx| remote.read(cx).encrypts() == Some(false))
     });
     let saved = agent.saved.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(saved.encrypt, Some(true));
+    assert_eq!(saved.encrypt, Some(false));
     assert_eq!(saved.exports[0].name, "reel", "the rest stays");
-    assert!(!shown(cx, handle, "encrypt-help"));
+    assert!(label_of(cx, handle, "encrypt-help").starts_with("Off"));
 
     // The device list arrives with the agent's info.
     wait_until(cx, "the nearby list", |cx| {

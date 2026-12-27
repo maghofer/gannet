@@ -35,8 +35,8 @@ backup program.
   PCs you trust are also found over a VPN, at the addresses they had before. If two PCs
   share more than one connection, gannet takes the fastest: cable first, then Wi-Fi, and
   a VPN last.
-- **Encrypts copies between PCs if you want it.** One switch does it, and it is enough
-  to turn it on at one of the two PCs.
+- **Encrypts copies between PCs.** This is on from the start. Copies cross the network in
+  the clear only if you turn it off at both PCs.
 
 Data goes straight from one PC to the other, without a server, a cloud or an account.
 
@@ -51,8 +51,6 @@ ended, including copies from or to another PC.
   folders or delete files that are gone at the source.
 - **It does not replace a backup program.** It keeps no versions and no history of your
   files.
-- **It does not encrypt unless you ask.** PCs prove who they are, but the data crosses the
-  network in the clear. On a network you don't trust, turn on **Only copy encrypted**.
 - **It does not clone disks.** File contents and modification times are always copied,
   creation times and basic attributes if you ask. Access control lists, symbolic links
   and the times of folders are not.
@@ -106,7 +104,7 @@ cargo build --release -p gannet-gui -p gannet-agent -p gannet-cli
 
 Copies on one PC need no configuration. To send files to another PC, or to let it copy
 from yours, switch on **Visible on the network** in **Devices & Exports**, on both PCs
-for sending. To encrypt these copies, also turn on **Only copy encrypted** there.
+for sending. These copies are encrypted, which needs gannet 0.9.0 or newer on both PCs.
 
 A firewall must let TCP port 7700 through, and UDP port 5353 for the PCs to find each
 other. On Linux, the window tells you if firewalld or ufw may be in the way, and offers to
@@ -216,11 +214,12 @@ one. Without encryption, it does not stop someone who can read or change the tra
 your network.
 
 **Who can read along.** **Only copy encrypted** in Devices & Exports sends everything
-between PCs through TLS 1.3. It is off by default. When one of two PCs has it on, copies
+between PCs through TLS 1.3. It is on by default. When one of two PCs has it on, copies
 between them are encrypted, and that PC refuses any other connection. A PC with gannet
 0.8.0 or older therefore can't connect to it. When the two PCs trust each other, nobody on
 the way can read or change what is copied. Encryption costs processor time, but hardly any
-speed on common networks ([details](docs/guide.md#encryption)).
+speed on common networks. Turn it off only on wired networks you fully trust. Copies are
+then unencrypted if the other PC has it off too ([details](docs/guide.md#encryption)).
 
 ## Documentation
 

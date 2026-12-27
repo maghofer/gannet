@@ -713,8 +713,9 @@ message AgentSettings {
   string receive_folder = 7;
   // Ask where to put each accepted offer instead.
   bool ask_receive_folder = 8;
-  // Only copy to and from other PCs encrypted. UpdateSettings: stays as it
-  // is when not given (by a client older than this field).
+  // Only copy to and from other PCs encrypted; on unless it was switched
+  // off. UpdateSettings: stays as it is when not given (by a client older
+  // than this field).
   optional bool encrypt = 9;
   // Keep the PC from going to sleep by itself while files are copied.
   // UpdateSettings: stays as it is when not given.
