@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::commit::{as_copied, recover};
+use super::commit::{as_copied, recover_while};
 use super::net::{
     ConflictDetail, Event, FinishedFile, OnFinished, Progress, ReceiveConfig, ReceiveReport,
     SourceHashes, Stop, TargetOptions, lock,
@@ -165,6 +165,8 @@ pub(super) enum Kept {
     /// is somebody to tell.
     Back {
         file: FileWork,
+        /// Bytes of it that count as done, with those there before.
+        written: u64,
         to: Option<Arc<Returning>>,
     },
     /// The first `offset` bytes of the file's `.partial` are durable.
@@ -246,7 +248,8 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
     fn keep(&mut self, rx: &mpsc::Receiver<Kept>) -> Result<()> {
         // Settle anything a crash left in flight; the manifest is matched
         // against the journal batch by batch as it streams in.
-        let in_doubt = recover(self.keeper.journal, self.keeper.fs)?;
+        let target = self.keeper.target;
+        let in_doubt = recover_while(self.keeper.journal, self.keeper.fs, &|| target.live())?;
         let mut planner = Planner::new(self.keeper.journal)?;
         planner.in_doubt = in_doubt;
         // Read while gathering a commit group, handled next.
@@ -293,7 +296,9 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
                     self.checkpoints.remove(&entry.id);
                     self.keeper.journal.reset_entry(&entry)?;
                 }
-                Kept::Back { file, to } => self.given_back(&file, to.as_deref())?,
+                Kept::Back { file, written, to } => {
+                    self.given_back(&file, written, to.as_deref())?;
+                }
                 Kept::Checkpoint { file, offset } => {
                     self.keeper.journal.set_checkpoint(file, offset)?;
                     self.checkpoints.insert(file, offset);
@@ -366,8 +371,10 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
         Progress::add(&progress.files_total, entries.len() as u64);
         Progress::add(&progress.bytes_total, total);
         Progress::add(&progress.files_done, skipped + kept);
-        Progress::add(&progress.bytes_done, total - pending);
+        // In this order, and read the other way round: seen in between, what
+        // was there before must not look like copied in a moment.
         Progress::add(&progress.bytes_skipped, total - pending);
+        Progress::add(&progress.bytes_done, total - pending);
         self.report.skipped += skipped;
         Ok(plans)
     }
@@ -382,10 +389,8 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
                 continue;
             };
             // Each is read as a whole.
-            if self.keeper.target.progress.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            if !as_copied(self.keeper.fs, row)? {
+            let target = self.keeper.target;
+            if !as_copied(self.keeper.fs, row, &|| target.live())? {
                 row.state = FileState::Pending;
                 changed.push((row.entry.id, FileState::Pending, None));
             }
@@ -411,8 +416,10 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
             cfg,
             fs,
             hashes,
+            target,
             ..
         } = &mut self.keeper;
+        let live = || target.live();
         let report = &mut self.report;
         if options.on_conflict == ConflictPolicy::Overwrite && options.decisions.is_empty() {
             return Ok(plans);
@@ -425,6 +432,9 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
                 keep.push(plan);
                 continue;
             }
+            if !live() {
+                return Err(Error::Cancelled);
+            }
             let Some(found) = fs.stat(entry.final_path())? else {
                 keep.push(plan);
                 continue;
@@ -434,7 +444,11 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
                 Compare::Hash if found.0 != entry.size => false,
                 Compare::Hash => {
                     report.compared_by_hash += 1;
-                    let (_, here) = fs.hash_file(entry.final_path())?;
+                    let here = fs.hash_file_while(entry.final_path(), &live);
+                    if !live() {
+                        return Err(Error::Cancelled);
+                    }
+                    let (_, here) = here?;
                     hashes.of(entry.id)? == Some(here)
                 }
             };
@@ -497,11 +511,14 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
     }
 
     /// Keep what is durable of `file`: the next attempt continues there.
-    fn given_back(&mut self, file: &FileWork, to: Option<&Returning>) -> Result<()> {
+    fn given_back(&mut self, file: &FileWork, written: u64, to: Option<&Returning>) -> Result<()> {
         let id = file.entry.id;
-        self.keeper.target.progress.gave_back(id);
+        let progress = &self.keeper.target.progress;
+        progress.gave_back(id);
         let at = self.checkpoints.remove(&id).unwrap_or(0);
         let resume_at = file.resume_at.max(at);
+        // The rest is copied, and counted, again.
+        Progress::take(&progress.bytes_done, written.saturating_sub(resume_at));
         if resume_at == 0 {
             self.keeper.fs.remove(&file.entry.partial_path())?;
         }

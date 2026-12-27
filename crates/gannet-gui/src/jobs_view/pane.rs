@@ -699,6 +699,13 @@ pub fn row_menu(menu: PopupMenu, card: &Card, view: WeakEntity<JobsView>) -> Pop
                     .on_click(on_view(JobsView::cancel_row)),
             )
     })
+    .when(!row.running && row.status == RowStatus::Paused, |menu| {
+        menu.separator().item(
+            PopupMenuItem::new("Cancel")
+                .danger()
+                .on_click(on_view(JobsView::cancel_row)),
+        )
+    })
     .when_some(delete, |menu, delete| menu.separator().item(delete))
 }
 
@@ -743,7 +750,8 @@ pub fn confirm_cancel_check(
 }
 
 /// Whether Cancel does something for `card`: a job that runs or waits,
-/// something sent that nobody took yet, another PC's copy from this one.
+/// or is paused, something sent that nobody took yet, another PC's copy from
+/// this one.
 pub fn can_cancel(card: &Card) -> bool {
     if !card.targets.is_empty() {
         card.targets.iter().any(can_cancel)
@@ -754,30 +762,36 @@ pub fn can_cancel(card: &Card) -> bool {
     } else {
         card.job.is_some()
             && !card.row.cancelling
-            && (card.row.running || card.row.status == RowStatus::Waiting)
+            && (card.row.running
+                || matches!(card.row.status, RowStatus::Waiting | RowStatus::Paused))
     }
 }
 
-/// Ask before cancelling `jobs`, the targets of one transfer (`name`): what
-/// was copied stays, and running it again continues where it stopped.
+/// Ask before cancelling `jobs`, the targets of one transfer (`name`): the
+/// files copied stay, the unfinished ones are deleted. `paused`: none of them
+/// runs now.
 pub fn confirm_cancel(
     link: AgentLink,
     jobs: Vec<u64>,
     name: String,
+    paused: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
     use gpui_kit::component::WindowExt as _;
+    let later = match paused {
+        true => "To keep those for later, leave it paused.",
+        false => "To go on with those later, pause it instead.",
+    };
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (link, jobs) = (link.clone(), jobs.clone());
         alert
             .title(format!("Cancel {name}?"))
-            .description(
-                "What was copied so far stays. Resume runs it again and copies only \
-                 what is missing.",
-            )
+            .description(format!(
+                "Files already copied stay, unfinished ones are deleted. {later}"
+            ))
             .ok_text("Cancel transfer")
-            .cancel_text("Keep copying")
+            .cancel_text(if paused { "Keep it" } else { "Keep copying" })
             .show_cancel(true)
             .on_ok(move |_, _, _| {
                 jobs.iter().for_each(|id| link.cancel(*id));

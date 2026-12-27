@@ -92,6 +92,19 @@ pub struct LogNote {
     pub text: String,
 }
 
+impl LogNote {
+    pub fn now(level: &str, text: impl Into<String>) -> Self {
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Self {
+            unix_ms: u64::try_from(since.as_millis()).unwrap_or(u64::MAX),
+            level: level.to_owned(),
+            text: text.into(),
+        }
+    }
+}
+
 impl From<LogNote> for gannet_api::v1::LogLine {
     fn from(n: LogNote) -> Self {
         Self {

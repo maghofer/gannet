@@ -402,6 +402,11 @@ impl Copying {
         }
         let stopped_by_agent =
             matches!(outcome, Outcome::Cancelled) && inner.stopping.load(Ordering::Relaxed);
+        // Before the report: it says so, and until then nobody can start the
+        // same copy again.
+        if matches!(outcome, Outcome::Cancelled) && !stopped_by_agent {
+            unfinished::discard(inner, job);
+        }
         // The report is in place before clients see the job as ended.
         // A job the stopping agent cancelled writes none: it stays
         // interrupted, and the next start continues it.

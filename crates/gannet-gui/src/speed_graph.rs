@@ -75,6 +75,8 @@ struct At {
     ms: u64,
     /// Bytes at the target.
     done: u64,
+    /// Bytes copied.
+    copied: u64,
     /// Bytes per second.
     speed: u64,
 }
@@ -114,6 +116,15 @@ impl SpeedGraph {
         }
         self.total = job.bytes_total;
         self.now_ms = now.ms;
+        if self.points.is_empty() && now.copied == 0 {
+            // Only finding what is there already, also of files it goes on
+            // with: the line begins where copying does.
+            self.from = Some(now);
+            self.recent.clear();
+            self.recent.push_back(now);
+            self.moved_ms = now.ms;
+            return;
+        }
         if now.done > last.done {
             self.moved_ms = now.ms;
         }
@@ -133,6 +144,7 @@ impl SpeedGraph {
                 self.head = Some(At {
                     ms: now.ms,
                     done: now.done,
+                    copied: now.copied,
                     speed: now.speed_since(self.recent[0]),
                 });
             }
@@ -154,6 +166,7 @@ impl SpeedGraph {
             self.head = Some(At {
                 ms: job.elapsed_ms.max(last.ms + 1),
                 done,
+                copied: last.copied + (done - last.done),
                 speed: last.speed,
             });
         }
@@ -166,15 +179,20 @@ impl SpeedGraph {
 
     fn push(&mut self, from: Status, now: Status, speed: u64) {
         if self.points.is_empty() {
+            // Not from where the job began: what was there before was not
+            // copied at this speed.
+            let copied = now.copied.saturating_sub(from.copied);
             self.points.push(At {
                 ms: from.ms,
-                done: from.done,
+                done: now.done.saturating_sub(copied),
+                copied: from.copied,
                 speed,
             });
         }
         self.points.push(At {
             ms: now.ms,
             done: now.done,
+            copied: now.copied,
             speed,
         });
     }
@@ -185,6 +203,7 @@ impl SpeedGraph {
         let nothing = At {
             ms: now.ms,
             done: now.done,
+            copied: now.copied,
             speed: 0,
         };
         let step = self.step();
@@ -244,7 +263,9 @@ impl SpeedGraph {
                 (
                     p[1].speed,
                     p[1].ms.saturating_sub(p[0].ms),
-                    p[1].done.saturating_sub(p[0].done),
+                    // What was there already took no time: a burst right
+                    // after it must not count as wide as that.
+                    p[1].copied.saturating_sub(p[0].copied),
                 )
             })
             .collect();
@@ -717,6 +738,36 @@ mod tests {
         // A copy that turns slow near its end keeps its scale.
         let (graph, _) = copy(50_000 * MB, |ms| if ms <= 80_000 { 500 } else { 20 } * MB);
         assert_eq!(graph.top(), 600 * MB);
+    }
+
+    /// A copy that goes on after a pause: `there` of it is found at once, and
+    /// the first seconds are faster than the rest.
+    #[test]
+    fn what_was_there_before_does_not_make_a_burst_wide() {
+        let (total, there) = (100_000 * MB, 40_000 * MB);
+        let mut graph = SpeedGraph::default();
+        let mut job = JobStatus {
+            bytes_total: total,
+            ..Default::default()
+        };
+        // Looked for, and read again, for five seconds.
+        for ms in (0..5_000).step_by(100) {
+            job.elapsed_ms = ms;
+            if ms >= 1_000 {
+                (job.bytes_done, job.bytes_skipped) = (there, there);
+            }
+            graph.sample(&job);
+            assert!(!graph.has_line());
+        }
+        while job.elapsed_ms < 60_000 {
+            job.elapsed_ms += 100;
+            let speed = if job.elapsed_ms < 8_000 { 1_600 } else { 400 };
+            job.bytes_done += speed * MB / 10;
+            graph.sample(&job);
+        }
+        assert_eq!(graph.points[0].done, there);
+        assert!(graph.peak() >= 1_500 * MB && graph.peak() < 1_700 * MB);
+        assert_eq!(graph.top(), 500 * MB, "the burst runs out of the top");
     }
 
     #[test]

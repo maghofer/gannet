@@ -861,7 +861,8 @@ impl JobsView {
                 true => format!("the copy to {}", card.row.dest),
                 false => card.name(),
             };
-            pane::confirm_cancel(self.link.clone(), jobs, what, window, cx);
+            let paused = !card.row.running;
+            pane::confirm_cancel(self.link.clone(), jobs, what, paused, window, cx);
         }
     }
 

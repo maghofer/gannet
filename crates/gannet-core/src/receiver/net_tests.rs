@@ -553,11 +553,15 @@ impl PartialSink for FlakySink {
         size: u64,
         at: u64,
         hasher: &mut Hasher,
-        read: &mut dyn FnMut(u64),
+        read: &mut dyn FnMut(u64) -> bool,
     ) -> std::io::Result<Box<dyn PartialWriter>> {
         self.inner.resume(rel, size, at, hasher, read)
     }
-    fn read_back(&self, rel: &str, read: &mut dyn FnMut(u64)) -> std::io::Result<(u64, Digest)> {
+    fn read_back(
+        &self,
+        rel: &str,
+        read: &mut dyn FnMut(u64) -> bool,
+    ) -> std::io::Result<(u64, Digest)> {
         self.inner.read_back(rel, read)
     }
 }
@@ -1746,11 +1750,15 @@ impl PartialSink for RottingSink {
         size: u64,
         at: u64,
         hasher: &mut Hasher,
-        read: &mut dyn FnMut(u64),
+        read: &mut dyn FnMut(u64) -> bool,
     ) -> std::io::Result<Box<dyn PartialWriter>> {
         self.inner.resume(rel, size, at, hasher, read)
     }
-    fn read_back(&self, rel: &str, read: &mut dyn FnMut(u64)) -> std::io::Result<(u64, Digest)> {
+    fn read_back(
+        &self,
+        rel: &str,
+        read: &mut dyn FnMut(u64) -> bool,
+    ) -> std::io::Result<(u64, Digest)> {
         self.inner.read_back(rel, read)
     }
 }
@@ -2229,4 +2237,201 @@ fn empty_folders_are_copied() {
     assert_eq!(r.failed.len(), 1, "{:?}", r.failed);
     assert_eq!(r.failed[0].0, "later");
     assert_eq!(fs::read(blocked.join("later")).unwrap(), b"a file");
+}
+
+/// A [`DirectSink`] that is slow in the way a test asks for.
+struct SlowSink {
+    inner: DirectSink,
+    /// Reading what is there of a file to continue takes until it is stopped.
+    slow_resume: bool,
+    /// Writes wait until this is set.
+    writes: Arc<AtomicBool>,
+}
+
+struct SlowWriter {
+    inner: Box<dyn PartialWriter>,
+    writes: Arc<AtomicBool>,
+}
+
+fn wait_for(what: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !what() {
+        assert!(start.elapsed() < Duration::from_secs(20), "waited too long");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+impl PartialWriter for SlowWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
+        wait_for(|| self.writes.load(Ordering::Relaxed));
+        self.inner.write(data)
+    }
+    fn checkpoint(&mut self) -> std::io::Result<u64> {
+        self.inner.checkpoint()
+    }
+    fn finish(self: Box<Self>) -> std::io::Result<u64> {
+        self.inner.finish()
+    }
+}
+
+impl PartialSink for SlowSink {
+    fn create(&self, rel: &str, size: u64) -> std::io::Result<Box<dyn PartialWriter>> {
+        Ok(Box::new(SlowWriter {
+            inner: self.inner.create(rel, size)?,
+            writes: Arc::clone(&self.writes),
+        }))
+    }
+    fn resume(
+        &self,
+        rel: &str,
+        size: u64,
+        at: u64,
+        hasher: &mut Hasher,
+        read: &mut dyn FnMut(u64) -> bool,
+    ) -> std::io::Result<Box<dyn PartialWriter>> {
+        if self.slow_resume {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(20) {
+                if !read(0) {
+                    return Err(std::io::Error::other("stopped"));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.inner.resume(rel, size, at, hasher, read)
+    }
+    fn read_back(
+        &self,
+        rel: &str,
+        read: &mut dyn FnMut(u64) -> bool,
+    ) -> std::io::Result<(u64, Digest)> {
+        self.inner.read_back(rel, read)
+    }
+}
+
+/// Going on with a large file first reads what is there of it. A cancel (or
+/// pause) must not wait for that, nor give up what is there.
+#[test]
+fn a_cancel_does_not_wait_until_a_resumed_file_is_read() {
+    let size = 300_000;
+    let e = env(&[("big.mov", size)]);
+    let at = 131_072;
+    let mut j = interrupted(
+        &e,
+        "big.mov",
+        &content("big.mov", size)[..at],
+        at as u64,
+        &[],
+    );
+    let progress = Arc::new(Progress::default());
+    let cfg = ReceiveConfig {
+        streams: 1,
+        progress: Some(Arc::clone(&progress)),
+        resume_min: 0,
+        ..Default::default()
+    };
+    let sink = SlowSink {
+        inner: DirectSink::new(&e.dst, 8192),
+        slow_resume: true,
+        writes: Arc::new(AtomicBool::new(true)),
+    };
+    let stop = Arc::clone(&progress);
+    let canceller = std::thread::spawn(move || {
+        wait_for(|| !stop.current_files().is_empty());
+        std::thread::sleep(Duration::from_millis(50));
+        stop.cancel();
+        Instant::now()
+    });
+    let r = receive(&e.remote(), &mut j, &mut StdFs::new(&e.dst), &sink, &cfg);
+    let took = canceller.join().unwrap().elapsed();
+    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert_eq!(progress.bytes_done.load(Ordering::Relaxed), at as u64);
+    let row = &j.records().unwrap()[0];
+    assert_eq!((row.state, row.resume_at), (FileState::Pending, at as u64));
+    let r = run_resumable(&e, &mut j).unwrap();
+    assert_eq!((r.verified, r.resumed), (1, 1));
+    e.assert_mirrored();
+}
+
+/// What arrived and waits for a slow disk is not done yet: counted at once, it
+/// made every start look faster than the network is.
+#[test]
+fn bytes_count_as_done_once_they_are_written() {
+    let size = 200_000;
+    let e = env(&[("a.dpx", size)]);
+    let progress = Arc::new(Progress::default());
+    let cfg = ReceiveConfig {
+        streams: 1,
+        progress: Some(Arc::clone(&progress)),
+        ..Default::default()
+    };
+    let writes = Arc::new(AtomicBool::new(false));
+    let sink = SlowSink {
+        inner: DirectSink::new(&e.dst, 8192),
+        slow_resume: false,
+        writes: Arc::clone(&writes),
+    };
+    let seen = Arc::clone(&progress);
+    let watcher = std::thread::spawn(move || {
+        wait_for(|| !seen.current_files().is_empty());
+        std::thread::sleep(Duration::from_millis(100));
+        let done = seen.bytes_done.load(Ordering::Relaxed);
+        writes.store(true, Ordering::Relaxed);
+        done
+    });
+    let mut j = MemJournal::default();
+    receive(&e.remote(), &mut j, &mut StdFs::new(&e.dst), &sink, &cfg).unwrap();
+    assert_eq!(watcher.join().unwrap(), 0);
+    assert_eq!(progress.bytes_done.load(Ordering::Relaxed), size as u64);
+    e.assert_mirrored();
+}
+
+/// After a cancel, only the unfinished files of the job go.
+#[test]
+fn discarding_deletes_only_what_the_job_left_unfinished() {
+    use crate::receiver::discard_unfinished;
+    let size = 300_000;
+    let e = env(&[("big.mov", size), ("done.mov", 1000), ("next.mov", 1000)]);
+    let at = 131_072;
+    let begun = &content("big.mov", size)[..at];
+    let mut j = interrupted(&e, "big.mov", begun, at as u64, &[]);
+    let listed = crate::scan::scan(&e.src).unwrap().entries;
+    let of = |name: &str| listed.iter().find(|x| x.rel_path == name).unwrap();
+    j.add_entry(of("done.mov")).unwrap();
+    for state in [
+        FileState::Sending,
+        FileState::Written,
+        FileState::Verified,
+        FileState::Committing,
+        FileState::Committed,
+    ] {
+        let hash = Some(Hasher::digest(&content("done.mov", 1000)));
+        j.set_state(of("done.mov").id, state, hash).unwrap();
+    }
+    j.add_entry(of("next.mov")).unwrap();
+    let names = [
+        "done.mov",
+        "done.mov.partial",
+        "next.mov.partial",
+        "someone.partial",
+    ];
+    for name in names {
+        fs::write(e.dst.join(name), b"not the job's").unwrap();
+    }
+    let mut dst = StdFs::new(&e.dst);
+    // Another copy writes a file of that name now.
+    let bytes = at as u64;
+    let busy = discard_unfinished(&mut j.clone(), &mut dst, &|p| p == "big.mov").unwrap();
+    assert_eq!(busy, (0, bytes));
+    assert!(e.dst.join("big.mov.partial").exists());
+    let gone = discard_unfinished(&mut j, &mut dst, &|_| false).unwrap();
+    assert_eq!(gone, (1, bytes));
+    assert!(!e.dst.join("big.mov.partial").exists());
+    for name in names {
+        assert_eq!(fs::read(e.dst.join(name)).unwrap(), b"not the job's");
+    }
+    assert!(j.records().unwrap().iter().all(|r| r.resume_at == 0));
+    let again = discard_unfinished(&mut j, &mut dst, &|_| false).unwrap();
+    assert_eq!(again, (0, 0));
 }

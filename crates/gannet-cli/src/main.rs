@@ -155,12 +155,14 @@ enum Cmd {
         #[arg(long)]
         detach: bool,
     },
-    /// Stop a job; unfinished files are fetched by the next run.
+    /// Stop a job, also a paused one, for good: files copied stay, unfinished
+    /// ones are deleted. `gannet resume` still copies what is missing.
     Cancel {
         /// Job ID.
         id: u64,
     },
-    /// Pause a job (a queued one leaves the queue); `gannet resume` goes on.
+    /// Pause a job (a queued one leaves the queue); `gannet resume` goes on,
+    /// also within a large file.
     Pause {
         /// Job ID.
         id: u64,
@@ -531,7 +533,7 @@ fn report(s: &JobStatus) -> ExitCode {
         }
         JobState::Cancelled => {
             println!(
-                "cancelled after {secs:.1} s; continue with: gannet resume {}",
+                "cancelled after {secs:.1} s; copy what is missing with: gannet resume {}",
                 s.id
             );
             ExitCode::from(2)

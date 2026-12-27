@@ -818,3 +818,102 @@ async fn missing_frames_are_named_and_stop_nothing() {
         ]
     );
 }
+
+/// Pause a copy of `big` to `dest` and leave it as if a good part of it had
+/// been made durable: that much is there of the unfinished file. Returns the
+/// job and that file.
+async fn paused_halfway(
+    c: &mut AgentClient<Channel>,
+    state: &Path,
+    big: &Path,
+    dest: &Path,
+) -> (u64, std::path::PathBuf) {
+    use gannet_core::journal::{Journal, SqliteJournal};
+    let id = submit(c, big, dest).await;
+    c.pause_job(JobRef { id }).await.unwrap();
+    let paused = last_status(c, id).await;
+    assert_eq!(paused.state, JobState::Paused as i32, "{paused:?}");
+    let journal = std::fs::read_dir(state.join("jobs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "db"))
+        .unwrap();
+    let mut journal = SqliteJournal::open(journal).unwrap();
+    if journal.records().unwrap().is_empty() {
+        let mut listed = gannet_core::scan::scan(big).unwrap().entries;
+        listed[0].rel_path = "big.bin".into();
+        journal.add_entry(&listed[0]).unwrap();
+    }
+    let row = journal.records().unwrap().remove(0);
+    journal.set_checkpoint(row.entry.id, 1 << 20).unwrap();
+    let partial = dest.join("big.bin.partial");
+    std::fs::write(&partial, vec![0; 2 << 20]).unwrap();
+    (id, partial)
+}
+
+/// Cancel takes the unfinished files along, whether the copy runs or was
+/// paused, also before the agent started; what it copied stays, and so does
+/// any other file. Pause keeps them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_deletes_the_unfinished_files() {
+    for how in ["paused", "paused, agent restarted", "resumed"] {
+        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let big = tmp.path().join("big.bin");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len(256 << 20).unwrap();
+        let dest = tmp.path().join("dst");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("other.partial"), b"not ours").unwrap();
+        let state = tmp.path().join("state");
+        let mut c = agent(tmp.path()).await;
+        let (mut id, partial) = paused_halfway(&mut c, &state, &big, &dest).await;
+        match how {
+            "resumed" => {
+                let again = c.resume_job(JobRef { id }).await.unwrap();
+                id = again.into_inner().id;
+                assert!(partial.exists(), "it goes on with that");
+            }
+            "paused" => {}
+            _ => {
+                let ep = if cfg!(windows) {
+                    let mut name = endpoint(tmp.path()).0.into_os_string();
+                    name.push("-2");
+                    Endpoint(name.into())
+                } else {
+                    Endpoint(tmp.path().join("api2.sock"))
+                };
+                c = agent_on(tmp.path(), ep).await;
+                let jobs = c.list_jobs(gannet_api::v1::ListJobsRequest {}).await;
+                let jobs = jobs.unwrap().into_inner().jobs;
+                assert_eq!(jobs[0].state, JobState::Paused as i32);
+                id = jobs[0].id;
+            }
+        }
+        c.cancel_job(JobRef { id }).await.unwrap();
+        let mut s = JobStatus::default();
+        for _ in 0..500 {
+            s = last_status(&mut c, id).await;
+            if s.state == JobState::Cancelled as i32 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(s.state, JobState::Cancelled as i32, "{how}: {s:?}");
+        assert!(!partial.exists(), "{how}");
+        assert!(!dest.join("big.bin").exists(), "{how}");
+        assert_eq!(
+            std::fs::read(dest.join("other.partial")).unwrap(),
+            b"not ours"
+        );
+        let log: Vec<&str> = s.log.iter().map(|l| l.text.as_str()).collect();
+        assert!(log.contains(&"Cancel asked"), "{how}: {log:?}");
+        let report = std::fs::read(&s.report_path).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        assert_eq!(report["state"], "cancelled", "{how}");
+        // It can still be copied, from the start.
+        let again = c.resume_job(JobRef { id }).await.unwrap().into_inner().id;
+        let s = last_status(&mut c, again).await;
+        assert_eq!((s.state, s.verified), (JobState::Done as i32, 1), "{how}");
+        assert!(!partial.exists(), "{how}");
+    }
+}

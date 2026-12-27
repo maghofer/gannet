@@ -39,6 +39,9 @@ it can open. Copies on one PC to the same destination disk run one after
 another; the others wait as queued. `gannet pause <id>` stops a job (a queued
 one leaves the queue) and `gannet resume <id>` runs a paused, cancelled,
 failed or interrupted job again, copying only what is not verified yet.
+Pausing keeps the unfinished files (`name.partial`), so that a large one goes on
+where it stopped. `gannet cancel <id>`, which also takes a paused job, deletes
+them; the files that were copied stay.
 `gannet copy --move ...` moves instead: once the copy is done with nothing
 failed, each original whose copy was verified (and that has not changed
 since) is deleted, then the folders that left empty and the empty ones that
@@ -208,8 +211,12 @@ lower part, starts the same check once more.
 Ctrl+click selects several transfers, Shift+click all up to the one clicked,
 Ctrl+A all of them. **Delete** takes the selected ones out of the list, **Clear
 all** every one. Copied files stay, and so do the agent's reports; a transfer
-that isn't finished is stopped, after a question. **Undo**, for a few seconds,
-brings the rows back.
+that isn't finished is stopped, after a question, and its unfinished files are
+deleted. **Undo**, for a few seconds, brings the rows back.
+
+**Pause** keeps the unfinished files, so that **Resume** goes on where a large one
+stopped. **Cancel**, also for a paused transfer, deletes them; the files that were
+copied stay.
 
 **New transfer** adds a draft and sets it up in the lower part: From and To side
 by side, each either this PC or a device, with an arrow between them that says

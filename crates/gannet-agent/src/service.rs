@@ -1,7 +1,7 @@
 //! The agent's local API: runs copy jobs (the receiver side) on behalf of
 //! clients such as `gannet` and the GUI.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,6 +62,7 @@ mod lookup;
 mod moves;
 mod queue;
 mod run;
+mod unfinished;
 
 use run::{Again, Copying, StateFiles};
 
@@ -261,6 +262,9 @@ struct Inner {
     moves: moves::Moves,
     /// Jobs of earlier runs, read from the state directory at start.
     history: Mutex<BTreeMap<u64, PastJob>>,
+    /// Paused copies that were cancelled and whose unfinished files are being
+    /// deleted, by key: they can't start before that is done.
+    discarding: Mutex<HashSet<String>>,
     next_id: AtomicU64,
     /// The settings file and what it holds now.
     settings_path: PathBuf,
@@ -474,6 +478,7 @@ impl AgentBuilder {
                 last_seen: Mutex::new(HashMap::new()),
                 lookups: Default::default(),
                 history: Mutex::new(history),
+                discarding: Mutex::default(),
                 next_id: AtomicU64::new(next_id),
                 allowed_at_start: self.settings.allowed_users.clone(),
                 access_in_effect: self.access_in_effect,
@@ -705,17 +710,7 @@ impl Job {
         if log.len() >= LOG_MAX {
             return;
         }
-        log.push(crate::report::LogNote {
-            unix_ms: u64::try_from(
-                SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis(),
-            )
-            .unwrap_or(u64::MAX),
-            level: level.to_owned(),
-            text: text.into(),
-        });
+        log.push(crate::report::LogNote::now(level, text));
     }
 
     /// Note how the job ended, after `elapsed` ms.
@@ -915,7 +910,8 @@ impl Job {
 
     fn status(&self) -> JobStatus {
         let p = &self.progress;
-        let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        // In order: `bytes_done` before the part of it that was there before.
+        let get = |c: &AtomicU64| c.load(Ordering::Acquire);
         // Taken one after the other: a lock taken inside the struct below
         // is held until all of it is made, and `report` takes them too.
         let report_path = lock(&self.report_path).clone().unwrap_or_default();
@@ -2159,12 +2155,16 @@ impl AgentService {
         }
         {
             let mut known = lock(&self.inner.jobs);
-            let running = |key: &str| known.values().any(|j| j.key == key && j.is_running());
+            let discarding = lock(&self.inner.discarding);
+            let running = |key: &str| {
+                discarding.contains(key) || known.values().any(|j| j.key == key && j.is_running())
+            };
             if jobs.iter().any(|j| running(&j.0.key)) {
                 return Err(Status::failed_precondition(
                     "the same copy is already running",
                 ));
             }
+            drop(discarding);
             known.extend(jobs.iter().map(|j| (j.0.id, Arc::clone(&j.0))));
         }
         self.prune();
@@ -2490,6 +2490,10 @@ impl AgentService {
 
     /// Give `job`, which never ran, its `outcome`.
     fn end_unrun(&self, job: &Job, outcome: Outcome) {
+        if matches!(outcome, Outcome::Cancelled) {
+            // Of an earlier run that was paused, say.
+            unfinished::discard(&self.inner, job);
+        }
         // Give back what it held, and record it.
         if let Some(source) = &job.served {
             AgentService::unserve_local(&self.inner, source);
@@ -3448,7 +3452,11 @@ impl Agent for AgentService {
         &self,
         req: Request<JobRef>,
     ) -> Result<Response<CancelJobResponse>, Status> {
-        let job = self.job(req.into_inner().id)?;
+        let id = req.into_inner().id;
+        if self.cancel_paused(id) {
+            return Ok(Response::new(CancelJobResponse {}));
+        }
+        let job = self.job(id)?;
         if !job.is_running() {
             // A copy waiting to try again: stop trying.
             lock(&self.inner.retries).remove(&job.id);
