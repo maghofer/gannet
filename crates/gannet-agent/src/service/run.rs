@@ -321,10 +321,10 @@ impl Copying {
                 .into_iter()
                 .filter_map(|(path, p)| Some((path, p.parse().ok()?)))
                 .collect(),
-            // Each resume point flushes the file; over a share that stalls
-            // the writes (a 2 GiB file: 165 MB/s with a point every 256
-            // MiB, 232 without). There the point made every few seconds
-            // (`ReceiveConfig::checkpoint_after`) mostly comes first.
+            // Each resume point waits for the writes under way, and flushes
+            // the file unless it is on a share. There fewer do: the point
+            // made every few seconds (`ReceiveConfig::checkpoint_after`)
+            // mostly comes first.
             checkpoint_every: Some(if on_network { 2 << 30 } else { 256 << 20 }),
             on_finished: Some({
                 let job = Arc::clone(job);

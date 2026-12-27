@@ -52,9 +52,10 @@ pub trait PartialSink: Sync {
 pub trait PartialWriter: Send {
     /// Append bytes.
     fn write(&mut self, data: &[u8]) -> io::Result<()>;
-    /// Make the bytes written so far durable, up to the last full block,
-    /// and return how many that is: the point a later run can continue
-    /// from.
+    /// Return the point a later run can continue from: how many bytes, up
+    /// to the last full block, are written for good. On a share they may
+    /// only have reached the server, not its disks: one that crashes can
+    /// lose them, which the hash of the whole file then shows.
     fn checkpoint(&mut self) -> io::Result<u64>;
     /// Write anything buffered, set the exact length and flush data and size
     /// to stable storage, or leave the flush to the sink's
@@ -77,6 +78,8 @@ pub struct DirectSink {
     /// files written unbuffered on the root's own volume: the others are
     /// flushed one by one.
     deferred: bool,
+    /// The root is on a share.
+    share: bool,
     /// The root's volume, to spot folders where another volume is mounted.
     volume: Option<String>,
     /// The latest file that left its flush to the group: flushing it
@@ -122,6 +125,7 @@ impl DirectSink {
         });
         Self {
             several,
+            share,
             volume,
             last_grouped: Default::default(),
             on_root_volume: Default::default(),
@@ -168,6 +172,14 @@ impl DirectSink {
         let same = here.is_some() && here == self.volume;
         known.insert(dir.to_path_buf(), same);
         same
+    }
+
+    /// Whether a point to continue from needs a flush of `file`. Not on a
+    /// share: what was written there unbuffered is with the server, and
+    /// waiting for its disks stops the copy (3 hard disks behind 2.5 GbE: 3 s
+    /// at a time, every 2 GiB).
+    fn flushes_points(&self, file: &DirectFile) -> bool {
+        !self.share || file.mode() != gannet_sys::direct::IoMode::Unbuffered
     }
 
     /// Several writes at a time to `file` (at `path`), if it is large.
@@ -221,6 +233,7 @@ impl PartialSink for DirectSink {
             .min(usize::try_from(size).unwrap_or(usize::MAX).max(1));
         Ok(Box::new(DirectWriter {
             several: self.several_for(&file, &path, size, 0)?,
+            flush_points: self.flushes_points(&file),
             file,
             buf: AlignedBuf::new(cap),
             offset: 0,
@@ -268,6 +281,7 @@ impl PartialSink for DirectSink {
         let file = DirectFile::open_write(&path)?;
         Ok(Box::new(DirectWriter {
             several: self.several_for(&file, &path, size, at)?,
+            flush_points: self.flushes_points(&file),
             file,
             buf: AlignedBuf::new(self.block),
             offset: at,
@@ -327,6 +341,8 @@ struct DirectWriter {
     file: DirectFile,
     /// Several writes at a time, for a large file on a share.
     several: Option<SeveralWrites>,
+    /// Flush the file at each point to continue from.
+    flush_points: bool,
     buf: AlignedBuf,
     /// Bytes already written to the file (always aligned until `finish`).
     offset: u64,
@@ -358,7 +374,9 @@ impl PartialWriter for DirectWriter {
         if let Some(several) = &mut self.several {
             several.drain()?;
         }
-        self.file.sync()?;
+        if self.flush_points {
+            self.file.sync()?;
+        }
         Ok(self.offset)
     }
 
@@ -417,6 +435,41 @@ mod tests {
             gaps: Default::default(),
         });
         sink
+    }
+
+    #[test]
+    fn a_point_to_continue_from_waits_for_the_disk_except_on_a_share() {
+        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let mut sink = DirectSink::new(tmp.path(), 8192);
+        let path = tmp.path().join("f");
+        let direct = DirectFile::create(&path, 8192).unwrap();
+        assert!(sink.flushes_points(&direct));
+        sink.share = true;
+        // Through the cache it may still be on this PC.
+        let cached = DirectFile::open_read_buffered(&path).unwrap();
+        assert!(sink.flushes_points(&cached));
+        if direct.mode() == gannet_sys::direct::IoMode::Unbuffered {
+            assert!(!sink.flushes_points(&direct));
+        }
+    }
+
+    /// What is written up to such a point is in the file by then, also with
+    /// several writes at a time and no flush.
+    #[test]
+    fn a_point_on_a_share_covers_only_what_was_written() {
+        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let mut sink = several_sink(tmp.path(), FREE);
+        sink.share = true;
+        let data = numbered(1_000_001);
+        let mut w = sink.create("f", data.len() as u64).unwrap();
+        for piece in data.chunks(30_001) {
+            w.write(piece).unwrap();
+            let at = usize::try_from(w.checkpoint().unwrap()).unwrap();
+            let got = std::fs::read(tmp.path().join("f")).unwrap();
+            assert!(got[..at] == data[..at], "up to {at}");
+        }
+        assert_eq!(w.finish().unwrap(), data.len() as u64);
+        assert!(std::fs::read(tmp.path().join("f")).unwrap() == data);
     }
 
     /// Whether `sink` found that the server fills gaps.

@@ -169,7 +169,7 @@ pub(super) enum Kept {
         written: u64,
         to: Option<Arc<Returning>>,
     },
-    /// The first `offset` bytes of the file's `.partial` are durable.
+    /// The next attempt can continue the file's `.partial` at `offset`.
     Checkpoint { file: FileId, offset: u64 },
     /// Nothing more is fetched.
     End(Arc<Ending>),

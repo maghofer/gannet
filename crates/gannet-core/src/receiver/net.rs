@@ -312,8 +312,9 @@ pub struct ReceiveConfig {
     /// file continues from its last point instead of starting over (needs a
     /// protocol 5 sender).
     pub resume_min: u64,
-    /// For those files, make the `.partial` durable and record the point
-    /// to continue from every this many bytes.
+    /// For those files, record the point to continue from every this many
+    /// bytes, with the `.partial` made durable up to there (on a share: with
+    /// the server, see [`PartialWriter::checkpoint`](super::PartialWriter)).
     pub checkpoint_every: u64,
     /// Files of any size also get one once this long has passed since the
     /// last: on a slow link a smaller file takes minutes too. Where files
