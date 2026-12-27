@@ -791,7 +791,7 @@ impl SettingsPanel {
                     Button::new("settings-quit")
                         .small()
                         .outline()
-                        .label("Quit gannet")
+                        .label(QUIT)
                         .loading(self.asking_agent)
                         .disabled(self.asking_agent)
                         .on_click(cx.listener(|this, _, window, cx| this.quit(window, cx))),
@@ -1052,6 +1052,14 @@ fn shortcut_on() -> bool {
     #[cfg(not(windows))]
     false
 }
+
+/// The button that stops the agent too. On a Mac, "Quit gannet" is what the
+/// menu bar calls ending this program alone.
+const QUIT: &str = if cfg!(target_os = "macos") {
+    "Quit and stop the agent"
+} else {
+    "Quit gannet"
+};
 
 /// What Quit does, beside its button.
 fn quit_note(shortcut: bool) -> String {

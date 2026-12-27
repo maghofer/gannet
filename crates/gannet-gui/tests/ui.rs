@@ -2465,6 +2465,45 @@ async fn the_background_agent_is_changed_and_stopped_in_settings(cx: &mut TestAp
     wait_until(cx, "the agent to be asked", |_| quits() == 1);
 }
 
+/// A Mac's menu bar: every entry does something, and the usual keys work,
+/// also while a dialog has the keyboard. None of them stops the agent.
+#[gpui_kit::test]
+async fn the_menu_bar_of_a_mac_has_what_every_program_has(cx: &mut TestAppContext) {
+    use gpui_kit::OwnedMenuItem;
+    let (handle, view, agent) = open(cx, "menu", RecentPeers::load(None)).await;
+    pump(cx, &view, |v| v.has_jobs());
+    cx.update(gannet_gui::app_menu::set_up);
+    let menus = cx.update(|cx| cx.get_menus()).unwrap();
+    let names: Vec<_> = menus.iter().map(|m| m.name.to_string()).collect();
+    assert_eq!(names, ["gannet", "File", "Window"]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for item in menus.iter().flat_map(|m| &m.items) {
+            if let OwnedMenuItem::Action { name, action, .. } = item {
+                assert!(window.is_action_available(action.as_ref(), cx), "{name}");
+                // These two have no key in other programs either.
+                let keys = cx.key_bindings();
+                let has_key = keys.borrow().bindings_for_action(action.as_ref()).count() > 0;
+                let needs_key = !["Show All", "Zoom"].contains(&name.as_ref());
+                assert_eq!(has_key, needs_key, "{name}");
+            }
+        }
+    })
+    .unwrap();
+
+    click(cx, handle, "settings");
+    settle(cx);
+    assert_eq!(cx.windows().len(), 1);
+    cx.update_window(handle, |_, window, cx| {
+        window.activate_window();
+        window.press("cmd-w", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+    assert_eq!(agent.quits.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
 #[gpui_kit::test]
 async fn the_detail_pane_closes_and_opens_again(cx: &mut TestAppContext) {
     let (handle, view, _agent) = open(cx, "pane", RecentPeers::load(None)).await;

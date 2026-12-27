@@ -369,7 +369,9 @@ change that needs a restart says so, with the `gannet-agent service stop` /
 starts it when you log in; it is the same as the box in Setup, and an update leaves it as
 it is. **Quit gannet** stops the agent and closes the window, and asks first if that
 interrupts something. Copies to this PC go on when gannet starts again. An agent that runs
-as a Windows service is started and stopped by Windows instead.
+as a Windows service is started and stopped by Windows instead. On a Mac the button is
+called **Quit and stop the agent**: **Quit gannet** in the menu bar (Cmd+Q) and closing
+the window end only the window, and the agent goes on with its copies.
 
 The window looks for a new version a few seconds after it opens, and once a day
 while it stays open: one request to `api.github.com` for the newest release, with
