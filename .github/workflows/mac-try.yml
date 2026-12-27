@@ -93,9 +93,25 @@ jobs:
           sudo ps -E -p "$(pgrep -x gannet-agent)" -o command | tr ' ' '\n' | grep -E '^(HOME|USER|TMPDIR|PATH)='
           echo "-- LAN from the daemon:"; perl -e 'alarm 30; exec @ARGV' gannet copy --from "$gw:7700" --src x/y --dest /tmp/z 2>&1 | tail -4
           gannet nearby
-          printf 'listen = "0.0.0.0:7700"\n' >> ~/.local/state/gannet/settings.toml
-          sudo launchctl kickstart -k system/$daemon; sleep 3
+          # Another PC, played by a second agent, sends something.
+          /usr/local/bin/gannet-agent --state-dir /tmp/other --api /tmp/other.sock --listen 0.0.0.0:7701 >/tmp/other.log 2>&1 &
+          other=$!; sleep 3; echo hello > /tmp/hello.txt
+          receive() {
+            perl -e 'alarm 30; exec @ARGV' gannet --api /tmp/other.sock send /tmp/hello.txt --to 127.0.0.1:7700; sleep 1
+            perl -e 'alarm 40; exec @ARGV' gannet accept; sleep 1
+          }
+          printf 'listen = "0.0.0.0:7700"\n' > ~/.local/state/gannet/settings.toml
+          sudo launchctl kickstart -k system/$daemon; sleep 4
+          echo "-- into Downloads, as macOS protects it:"; receive; find ~/Downloads/gannet
+          # As in the guide.
+          mkdir -p ~/gannet ~/.local/state/gannet
+          printf 'listen = "0.0.0.0:7700"\nreceive_folder = "%s/gannet"\n' "$HOME" > ~/.local/state/gannet/settings.toml
+          sudo launchctl kickstart -k system/$daemon; sleep 4
           ok "it listens" 'nc -z 127.0.0.1 7700'
+          echo "-- into ~/gannet:"; receive
+          ok "received" '[ -n "$(find ~/gannet -name hello.txt)" ]'; find ~/gannet -ls
+          tail -15 /Library/Logs/gannet-agent.log
+          kill -INT $other; wait $other
           pkill -KILL -x gannet-agent; sleep 1
           ok "started again after a crash" 'for _ in $(seq 30); do agent && break; sleep 1; done; agent'
           sleep 2; pkill -INT -x gannet-agent; sleep 14
