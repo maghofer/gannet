@@ -444,7 +444,7 @@ known, so the addresses are tried in the order they were found.
 In the window, the **Devices & Exports** tab has three parts: **This PC** (its
 name, whether others see it, where received files go), **Devices** (the trusted
 PCs, then the others nearby) and **Exports** (the folders it shares). The
-**Visible on the network** box: on, the agent listens (on `listen`, or
+**Visible on the network** switch: on, the agent listens (on `listen`, or
 0.0.0.0:7700) and announces itself; off, it stops listening and keeps the
 address (`visible = false` in settings.toml). Both apply at once, as does a
 changed listen address; copies already running carry on. On Linux, the window also
@@ -494,7 +494,7 @@ older still copy from each other as before, without names or trust.
 
 ### Encryption
 
-**Only copy encrypted** in Devices & Exports (`encrypt = true` in
+The **Encryption** switch in Devices & Exports (`encrypt = true` in
 settings.toml, from the agent's next start) makes this PC use only
 encrypted connections to other PCs: for copies, browsing, offers and
 requests to pair. It is on by default; `encrypt = false` turns it off. In the

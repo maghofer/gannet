@@ -213,7 +213,7 @@ checked at the start of every connection. This stops a PC that pretends to be an
 one. Without encryption, it does not stop someone who can read or change the traffic on
 your network.
 
-**Who can read along.** **Only copy encrypted** in Devices & Exports sends everything
+**Who can read along.** The **Encryption** switch in Devices & Exports sends everything
 between PCs through TLS 1.3. It is on by default. When one of two PCs has it on, copies
 between them are encrypted, and that PC refuses any other connection. A PC with gannet
 0.8.0 or older therefore can't connect to it. When the two PCs trust each other, nobody on
