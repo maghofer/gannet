@@ -1,6 +1,5 @@
-# Temporary: turns "Start when I log in" on in the real app on GitHub's Mac,
-# starts the agent as launchd does, and installs the file for a Mac without a
-# screen as its instructions say. Goes before this is merged.
+# Temporary: installs the file for a Mac without a screen on GitHub's Mac, as
+# the guide says. Goes before this is merged.
 name: Mac try
 
 on: pull_request
@@ -11,118 +10,74 @@ permissions:
 jobs:
   try:
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
-      - run: scripts/build-dmg.sh --version try --out dist
-      - run: cargo build --locked -p gannet-gui --features driver
+      - run: cargo build --locked -p gannet-agent -p gannet-cli
       - name: Try
         run: |
           cat > try.sh <<'SH'
           set -u
-          sw_vers; mkdir -p shots; bad=0
+          bad=0; label=io.github.maghofer.gannet.daemon; log=~/Library/Logs/gannet-agent.log
           say() { echo; echo "== $*"; }
           ok() { if eval "$2"; then echo "ok: $1"; else echo "BAD: $1"; bad=1; fi; }
           wait_for() { for _ in $(seq 40); do eval "$1" && return 0; sleep 0.5; done; return 1; }
-          file=~/Library/LaunchAgents/io.github.maghofer.gannet.agent.plist
-          label=io.github.maghofer.gannet.agent
-          daemon=io.github.maghofer.gannet.daemon
-          agent() { pgrep -x gannet-agent >/dev/null; }
-          mnt="$(mktemp -d)"
-          hdiutil attach dist/*.dmg -mountpoint "$mnt" -nobrowse -quiet
-          cp -R "$mnt/gannet.app" /Applications/; hdiutil detach "$mnt" -quiet
-          app=/Applications/gannet.app/Contents/MacOS
-          cp target/debug/gannet-gui "$app/gannet-gui"
-          PATH="$PATH:$app"
-          # What to do in the window, one step per line; takes no more than a minute.
-          drive() { (sleep 8; while read -r l; do echo "$l"; sleep 2; done; sleep 1) | GPUI_KIT_DRIVER=stdin perl -e 'alarm 60; exec @ARGV' "${gui:-$app/gannet-gui}" 2>&1 | cut -c1-300; }
+          agent() { pgrep -f '^/usr/local/bin/gannet-agent$' >/dev/null; }
+          state() { sudo launchctl print system/$label 2>&1 | grep -E '^\s*(state|runs|last exit|pid|program|username|stdout|stderr|spawn|job state|properties)' ; }
+          run() { perl -e 'alarm 40; exec @ARGV' "$@" 2>&1; }
+          sw_vers; id; ls -ld /Library/Logs /usr/local/bin ~/Library/Logs
+          mkdir tgz; cp target/debug/gannet-agent target/debug/gannet contrib/$label.plist tgz/
 
-          say "switch on"
-          printf 'click id:settings\nclick id:settings-agent-logon\nscreenshot shots/on.png\nquit\n' | drive
-          ok "the file is there" '[ -f "$file" ]'
-          cat "$file"; plutil -lint "$file"
-          ok "the window's agent runs on" agent
-          pkill -INT -x gannet-agent; wait_for '! agent'
+          say "why it did not start: the log in /Library/Logs"
+          sudo mkdir -p /usr/local/bin; sudo install -m 755 tgz/gannet-agent tgz/gannet /usr/local/bin/
+          sed "s|YOUR_USER|$(id -un)|; s|YOUR_HOME||" tgz/$label.plist > /tmp/old.plist
+          sudo install -m 644 -o root -g wheel /tmp/old.plist /Library/LaunchDaemons/$label.plist
+          sudo launchctl bootstrap system /Library/LaunchDaemons/$label.plist; sleep 5
+          state; agent && echo "it runs" || echo "it does not run"; ls -l /Library/Logs/gannet-agent.log
+          sudo log show --last 1m --style compact --predicate 'process == "launchd" AND eventMessage CONTAINS "gannet"' | tail -12
+          sudo launchctl bootout system/$label; sudo rm /Library/LaunchDaemons/$label.plist /tmp/old.plist; sleep 2
+          echo "by hand:"; (/usr/local/bin/gannet-agent >/tmp/hand.log 2>&1 & sleep 3; kill -TERM $!; wait $!; echo "exit $?"); cat /tmp/hand.log
 
-          say "login"
-          launchctl bootstrap "gui/$(id -u)" "$file"; echo "bootstrap: $?"
-          ok "the agent answers" 'wait_for "gannet info >/dev/null 2>&1"'
-          gannet info; ps -axo pid,ppid,user,command | grep '[g]annet-agent'
-          launchctl print "gui/$(id -u)/$label" | grep -E 'state|runs|program|spawn type|exit|bundle' 
-          echo "-- LAN from the login agent:"; gw="$(route -n get default | awk '/gateway/{print $2}')"; echo "gateway $gw"
-          perl -e 'alarm 30; exec @ARGV' gannet copy --from "$gw:7700" --src x/y --dest /tmp/z 2>&1 | tail -4
-
-          say "logout in the middle of a copy"
-          mkfile 6g /tmp/big.bin; (gannet copy /tmp/big.bin --dest /tmp/out1 >/tmp/copy.log 2>&1 &) ; sleep 1
-          launchctl bootout "gui/$(id -u)/$label"; echo "bootout: $?"
-          ok "the agent ended" 'wait_for "! agent"'
-          tail -5 ~/Library/Logs/gannet-agent.log
-          launchctl bootstrap "gui/$(id -u)" "$file"
-          ok "the copy went on" 'wait_for "[ -f /tmp/out1/big.bin ]"'
-          tail -4 ~/Library/Logs/gannet-agent.log
-
-          say "quit in Settings, then switch off"
-          printf 'click id:settings\nclick id:settings-quit\nscreenshot shots/quit.png\n' | drive
-          sleep 12
-          ok "it stays ended" '! agent'
-          printf 'click id:settings\nscreenshot shots/still-on.png\nclick id:settings-agent-logon\nscreenshot shots/off.png\nquit\n' | drive
-          ok "the file is gone" '[ ! -e "$file" ]'
-          launchctl bootout "gui/$(id -u)/$label" 2>/dev/null; pkill -INT -x gannet-agent; wait_for '! agent'
-
-          say "from the disk image"
-          mkdir -p img; cp -R /Applications/gannet.app img/; hdiutil create -volname gannet -srcfolder img -format UDZO img.dmg -quiet
-          hdiutil attach img.dmg -nobrowse -quiet
-          printf 'click id:settings\nclick id:settings-agent-logon\nscreenshot shots/image.png\nquit\n' | gui=/Volumes/gannet/gannet.app/Contents/MacOS/gannet-gui drive
-          ok "refused" '[ ! -e "$file" ]'
-          pkill -INT -x gannet-agent; wait_for '! agent'; hdiutil detach /Volumes/gannet -quiet
-
-          say "without a screen"
-          rm -rf /Applications/gannet.app; hash -r; mkdir tgz; cp target/release/gannet-agent target/release/gannet contrib/$daemon.plist tgz/; cd tgz
-          # As in the file.
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 755 gannet-agent gannet /usr/local/bin/
-          sed "s/YOUR_USER/$(id -un)/" io.github.maghofer.gannet.daemon.plist > /tmp/gannet.plist
-          sudo install -m 644 -o root -g wheel /tmp/gannet.plist \
-            /Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist
-          sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist
-          cd ..
-          ok "the agent answers without options" 'wait_for "gannet info >/dev/null 2>&1"'
-          gannet info; ps -axo pid,ppid,user,command | grep '[g]annet-agent'; tail -5 /Library/Logs/gannet-agent.log; ls -l /Library/Logs/gannet-agent.log
-          sudo ps -E -p "$(pgrep -x gannet-agent)" -o command | tr ' ' '\n' | grep -E '^(HOME|USER|TMPDIR|PATH)='
-          echo "-- LAN from the daemon:"; perl -e 'alarm 30; exec @ARGV' gannet copy --from "$gw:7700" --src x/y --dest /tmp/z 2>&1 | tail -4
-          gannet nearby
-          # Another PC, played by a second agent, sends something.
-          /usr/local/bin/gannet-agent --state-dir /tmp/other --api /tmp/other.sock --listen 0.0.0.0:7701 >/tmp/other.log 2>&1 &
-          other=$!; sleep 3; echo hello > /tmp/hello.txt
-          receive() {
-            perl -e 'alarm 30; exec @ARGV' gannet --api /tmp/other.sock send /tmp/hello.txt --to 127.0.0.1:7700; sleep 1
-            perl -e 'alarm 40; exec @ARGV' gannet accept; sleep 1
-          }
-          printf 'listen = "0.0.0.0:7700"\n' > ~/.local/state/gannet/settings.toml
-          sudo launchctl kickstart -k system/$daemon; sleep 4
-          echo "-- into Downloads, as macOS protects it:"; receive; find ~/Downloads/gannet
-          # As in the guide.
+          say "as in the guide and the file"
           mkdir -p ~/gannet ~/.local/state/gannet
           printf 'listen = "0.0.0.0:7700"\nreceive_folder = "%s/gannet"\n' "$HOME" > ~/.local/state/gannet/settings.toml
-          sudo launchctl kickstart -k system/$daemon; sleep 4
+          awk '/^Install,/{on=1;next} /^Remove:/{on=0} on' tgz/$label.plist > /tmp/install.sh
+          awk '/^Remove:/{on=1;next} /^Settings,/{on=0} on' tgz/$label.plist > /tmp/remove.sh
+          cat /tmp/install.sh; (cd tgz && bash -e /tmp/install.sh); ok "installed" "[ $? = 0 ]"
+          ok "the agent answers without options" 'wait_for "gannet info >/dev/null 2>&1"'
+          state; gannet info; ps -axo pid,ppid,user,command | grep '[/]gannet-agent'; ls -l $log; tail -8 $log
+          sudo ps -E -p "$(pgrep -x gannet-agent)" -o command | tr ' ' '\n' | grep -E '^(HOME|USER|TMPDIR|PATH)='
           ok "it listens" 'nc -z 127.0.0.1 7700'
-          echo "-- into ~/gannet:"; receive
-          ok "received" '[ -n "$(find ~/gannet -name hello.txt)" ]'; find ~/gannet -ls
-          tail -15 /Library/Logs/gannet-agent.log
+
+          say "the local network"
+          gw="$(route -n get default | awk '/gateway/{print $2}')"; echo "gateway $gw"
+          echo "from the daemon:"; run gannet copy --from "$gw:7700" --src x/y --dest /tmp/z | tail -4
+          echo "from an agent of this shell:"
+          /usr/local/bin/gannet-agent --state-dir /tmp/other --api /tmp/other.sock --listen 0.0.0.0:7701 >/tmp/other.log 2>&1 &
+          other=$!; sleep 3
+          run gannet --api /tmp/other.sock copy --from "$gw:7700" --src x/y --dest /tmp/z | tail -4
+          sleep 5; echo "the daemon finds:"; run gannet nearby; echo "the other finds:"; run gannet --api /tmp/other.sock nearby
+
+          say "receive, played by that second agent"
+          me="$(ipconfig getifaddr en0)"; echo hello > /tmp/hello.txt
+          receive() { run gannet --api /tmp/other.sock send /tmp/hello.txt --to "$me:7700"; sleep 1; run gannet accept; sleep 1; }
+          receive; ok "received" '[ -n "$(find ~/gannet -name hello.txt)" ]'; find ~/gannet -ls
+          echo "-- into Downloads:"
+          printf 'listen = "0.0.0.0:7700"\n' > ~/.local/state/gannet/settings.toml
+          sudo launchctl kickstart -k system/$label; sleep 4; receive; find ~/Downloads/gannet
           kill -INT $other; wait $other
+
+          say "ends and starts"
+          mkfile 6g /tmp/big.bin; (run gannet copy /tmp/big.bin --dest /tmp/out1 >/tmp/copy.log &); sleep 1
+          sudo launchctl kickstart -k system/$label
+          ok "a copy goes on after a restart" 'wait_for "[ -f /tmp/out1/big.bin ]"'; tail -6 $log
           pkill -KILL -x gannet-agent; sleep 1
           ok "started again after a crash" 'for _ in $(seq 30); do agent && break; sleep 1; done; agent'
           sleep 2; pkill -INT -x gannet-agent; sleep 14
           ok "not after it was asked to stop" '! agent'
-          sudo launchctl bootout system/io.github.maghofer.gannet.daemon
-          sudo rm /Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist
+          bash -e /tmp/remove.sh; ok "removed" "[ $? = 0 ]"
           exit $bad
           SH
           bash try.sh
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: shots
-          path: shots
