@@ -1319,14 +1319,14 @@ impl Sockets<'_> {
         // finds the stream in the list.
         let mut open = lock(&self.open);
         if !any_live(self.targets) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            gannet_sys::net::hang_up(stream);
         }
         open.push(Arc::clone(stream));
     }
 
     fn shut_down(&self) {
         for sock in lock(&self.open).iter() {
-            let _ = sock.shutdown(std::net::Shutdown::Both);
+            gannet_sys::net::hang_up(sock);
         }
     }
 }

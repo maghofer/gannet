@@ -649,8 +649,9 @@ fn an_error_at_the_destination_ends_the_job() {
     }
 }
 
-/// Sender that opens a job with one file and then never sends any data.
-fn stalling_sender() -> SocketAddr {
+/// Sender that opens a job with one file and then never sends any data. While
+/// `busy`, it does not notice either when the receiver hangs up.
+fn stalling_sender(busy: Option<std::time::Duration>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -693,6 +694,9 @@ fn stalling_sender() -> SocketAddr {
                     .unwrap();
                     write_msg(&mut conn, &Msg::ManifestMeta { metas }).unwrap();
                 }
+                if let Some(busy) = busy {
+                    std::thread::sleep(busy);
+                }
                 // Swallow everything, answer nothing.
                 while recv(&mut conn).is_some() {}
             });
@@ -702,9 +706,16 @@ fn stalling_sender() -> SocketAddr {
 }
 
 fn stalled_receive(cfg: &ReceiveConfig) -> (Result<ReceiveReport>, std::time::Duration) {
+    receive_from(stalling_sender(None), cfg)
+}
+
+fn receive_from(
+    addr: SocketAddr,
+    cfg: &ReceiveConfig,
+) -> (Result<ReceiveReport>, std::time::Duration) {
     let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let remote = Remote {
-        addr: stalling_sender(),
+        addr,
         root: "x".into(),
         sub_path: None,
     };
@@ -764,6 +775,27 @@ fn cancel_interrupts_a_stalled_read() {
         p.cancel();
     });
     let (r, took) = stalled_receive(&cfg);
+    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}
+
+/// Not even when the sender is busy, reading again what the receiver has, and
+/// does not see that it hung up. On Windows the read waited for it.
+#[test]
+fn cancel_does_not_wait_for_a_busy_sender() {
+    let progress = Arc::new(Progress::default());
+    let cfg = ReceiveConfig {
+        streams: 1,
+        idle_timeout: std::time::Duration::from_secs(60),
+        progress: Some(Arc::clone(&progress)),
+        ..Default::default()
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        progress.cancel();
+    });
+    let busy = std::time::Duration::from_secs(15);
+    let (r, took) = receive_from(stalling_sender(Some(busy)), &cfg);
     assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 }

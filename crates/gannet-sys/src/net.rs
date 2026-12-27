@@ -1,7 +1,7 @@
 //! The network adapters of this PC: their addresses and how fast each is.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpStream, UdpSocket};
 
 /// An address of this PC, on an adapter that is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,17 +81,39 @@ struct Link {
     is_virtual: bool,
 }
 
+/// Shut `stream` down for both directions and end the reads and writes that
+/// wait on it now, in any thread.
+pub fn hang_up(stream: &TcpStream) {
+    // First this: whatever starts from here on fails at once.
+    let _ = stream.shutdown(Shutdown::Both);
+    // On Windows a read that waits already goes on waiting, until the other
+    // side sends something or closes.
+    #[cfg(windows)]
+    sys::cancel_waiting(stream);
+}
+
 #[cfg(windows)]
 mod sys {
     use super::Link;
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetIfEntry2, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, MIB_IF_ROW2,
     };
+    use windows_sys::Win32::System::IO::CancelIoEx;
 
     /// `InterfaceAndOperStatusFlags`: a network card, with a socket for a
     /// cable (or an antenna).
     const HARDWARE: u8 = 1;
     const CONNECTOR: u8 = 1 << 2;
+
+    pub fn cancel_waiting(stream: &std::net::TcpStream) {
+        let socket = stream.as_raw_socket() as HANDLE;
+        // SAFETY: the socket is open as long as `stream` is borrowed. Without
+        // an OVERLAPPED it is about all that waits on the socket; whoever
+        // waits gets an error. If nobody does, this fails, which is fine.
+        unsafe { CancelIoEx(socket, std::ptr::null()) };
+    }
 
     pub fn link(i: &if_addrs::Interface) -> Link {
         let unknown = Link {
