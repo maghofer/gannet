@@ -184,6 +184,17 @@ mod appimage {
             same_place(&exe, &self.installed) && args.iter().filter(|&&b| b == 0).count() == 1
         }
 
+        /// The copy that runs, made now if there is none yet.
+        pub fn outside(&self) -> io::Result<PathBuf> {
+            if !self.installed.is_file() {
+                if let Some(folder) = self.installed.parent() {
+                    fs::create_dir_all(folder)?;
+                }
+                self.install()?;
+            }
+            Ok(self.installed.clone())
+        }
+
         /// Put the bundled agent in place, whole or not at all. The running
         /// one keeps its own file until it stops.
         fn install(&self) -> io::Result<()> {

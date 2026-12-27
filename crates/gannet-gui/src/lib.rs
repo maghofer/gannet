@@ -28,6 +28,8 @@ pub mod job_detail;
 pub mod jobs_view;
 #[cfg(unix)]
 pub mod launch_agent;
+#[cfg(target_os = "linux")]
+pub mod login_unit;
 pub mod model;
 pub mod new_copy;
 pub mod one_window;
