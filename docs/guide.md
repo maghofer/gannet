@@ -581,12 +581,57 @@ gannet-agent service start
 
 ### Linux
 
-`contrib/gannet-agent.service` is a systemd unit (instructions inside): it
+**A PC without a screen:** these steps start the agent with the PC, before anyone logs in.
+No terminal has to stay open. The agent runs as your account, so copies belong to you, and
+`gannet` works over SSH as usual. They need systemd, which most distributions use.
+
+1. Download the `.tar.gz` with `curl -LO`, unpack it, and run this in the unpacked folder:
+
+   ```sh
+   sudo install -m 755 gannet-agent gannet /usr/local/bin/
+   ```
+2. To let other PCs copy from this one and send to it, make its settings (this replaces
+   settings that are there). What you accept then goes to `gannet` in your home folder:
+
+   ```sh
+   mkdir -p ~/gannet ~/.local/state/gannet
+   printf 'listen = "0.0.0.0:7700"\nreceive_folder = "%s/gannet"\n' "$HOME" > ~/.local/state/gannet/settings.toml
+   ```
+3. Add a systemd unit of your own, and start it:
+
+   ```sh
+   mkdir -p ~/.config/systemd/user
+   cat > ~/.config/systemd/user/gannet-agent.service <<'EOF'
+   [Unit]
+   Description=gannet agent
+
+   [Service]
+   ExecStart=/usr/local/bin/gannet-agent
+   Restart=on-failure
+   RestartSec=10
+   TimeoutStopSec=40
+
+   [Install]
+   WantedBy=default.target
+   EOF
+   systemctl --user enable --now gannet-agent
+   sudo loginctl enable-linger "$USER"
+   ```
+
+   The last line starts it with the PC instead of at your login.
+4. If the PC has a firewall, open the ports [by hand](#open-the-ports-by-hand).
+
+`gannet info` then shows that it runs. After a change to the settings file, restart it with
+`systemctl --user restart gannet-agent`; the log is `journalctl --user -u gannet-agent`. To
+remove it, run `systemctl --user disable --now gannet-agent` and delete the unit's file.
+
+**A server, with an account of its own for gannet:** `contrib/gannet-agent.service`, also in
+the `.tar.gz`, is a systemd unit for the whole system (instructions inside). It
 runs the agent as a `gannet` system user with state in `/var/lib/gannet` and
 the API socket at `/run/gannet/gannet-agent.sock` (clients: `gannet --api
 /run/gannet/gannet-agent.sock …`; add `group:gannet` to `allowed_users` to
-let members of that group in). Logs go to the journal
-(`journalctl -u gannet-agent`).
+let members of that group in). That user can only copy where it has the rights to. Logs go
+to the journal (`journalctl -u gannet-agent`).
 
 Other PCs must reach the agent's port (TCP 7700 by default) and mDNS
 (UDP 5353), or they can neither copy from it nor accept what it sends.
@@ -606,7 +651,9 @@ password either. gannet then goes by the zone files in `/etc/firewalld/zones`, i
 read them. Turning **Visible on the network** off leaves the rules
 in place. The agent and the `gannet` command never touch the firewall.
 
-By hand, with firewalld (Fedora, RHEL, openSUSE):
+#### Open the ports by hand
+
+With firewalld (Fedora, RHEL, openSUSE):
 
 ```sh
 sudo firewall-cmd --permanent --add-port=7700/tcp
@@ -665,5 +712,5 @@ Good to know:
   Access. macOS can't ask you for this while nobody is logged in. It may be needed again
   after an update.
 - With FileVault on, the Mac waits for a password after it starts, and the agent with it.
-- The log is `/Library/Logs/gannet-agent.log`.
+- The log is `~/Library/Logs/gannet-agent.log`.
 - Don't use this together with **Start when I log in**: only one agent can run per account.

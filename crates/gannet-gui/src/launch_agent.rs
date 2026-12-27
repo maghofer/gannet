@@ -28,8 +28,8 @@ pub fn is_on(home: &Path) -> bool {
 pub fn turn_on(home: &Path, agent: &Path) -> io::Result<()> {
     if !stays(agent) {
         return Err(io::Error::other(
-            "gannet runs from a disk image or an external disk, or macOS runs it from a \
-             temporary place. Move gannet to Applications, open it there and try again.",
+            "Move gannet to Applications and open it there first. Where it is now, it may be \
+             gone at the next login.",
         ));
     }
     let text = plist(home, agent)?;
