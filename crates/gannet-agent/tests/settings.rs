@@ -554,7 +554,7 @@ async fn a_service_is_not_stopped_by_a_client() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn either_pc_can_ask_for_encrypted_copies() {
+async fn copies_are_encrypted_unless_both_pcs_have_it_off() {
     let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let src = tmp.path().join("src");
     files(&src, 5, 3000);
@@ -595,15 +595,22 @@ async fn either_pc_can_ask_for_encrypted_copies() {
         }
     };
 
-    assert!(!set(&mut sharing, None, shared()).await, "off by default");
-    assert!(!copy(&mut copying, "neither").await);
+    let file = || Settings::load(&state("sharing").join(FILE_NAME)).unwrap();
+    assert!(set(&mut sharing, None, shared()).await, "on by default");
+    assert!(set(&mut copying, None, vec![]).await, "on by default");
+    assert!(copy(&mut copying, "both").await);
+    // The window sends all settings back: that is no choice yet.
     assert!(set(&mut sharing, Some(true), shared()).await);
+    assert_eq!(file().encrypt, None);
+    // Off at one of them is not enough.
+    assert!(!set(&mut copying, Some(false), vec![]).await);
     assert!(copy(&mut copying, "the sharing one").await);
-    // A client that doesn't know the setting leaves it alone.
-    assert!(set(&mut sharing, None, shared()).await);
-    let file = Settings::load(&state("sharing").join(FILE_NAME)).unwrap();
-    assert!(file.encrypt);
     assert!(!set(&mut sharing, Some(false), shared()).await);
+    assert!(!copy(&mut copying, "neither").await);
+    // A client that doesn't know the setting leaves it alone, and it is
+    // still off after a restart.
+    assert!(!set(&mut sharing, None, shared()).await);
+    assert_eq!(file().encrypt, Some(false));
     assert!(set(&mut copying, Some(true), vec![]).await);
     assert!(copy(&mut copying, "the copying one").await);
 

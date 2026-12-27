@@ -200,7 +200,7 @@ impl Copying {
             read_back: request.verify_read_back,
             key: self.key.clone(),
             // A local copy reads from this very agent.
-            encrypt: jobs[0].served.is_none() && lock(&self.inner.settings).encrypt,
+            encrypt: jobs[0].served.is_none() && lock(&self.inner.settings).encrypts(),
             on_connected: jobs[0].served.is_none().then(|| {
                 let jobs = open
                     .iter()

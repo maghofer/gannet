@@ -250,7 +250,7 @@ async fn run_agent(
         drops: Some(std::sync::Arc::new(gannet_agent::drops::DropRequests(
             std::sync::Arc::clone(&drops),
         ))),
-        encrypt: file.encrypt,
+        encrypt: file.encrypts(),
         ..Default::default()
     });
 

@@ -45,10 +45,11 @@ pub struct Settings {
     /// `false`: the PC may go to sleep by itself while files are copied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<bool>,
-    /// Only copy to and from other PCs encrypted. Off, a copy is encrypted
-    /// if the other PC has it on.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub encrypt: bool,
+    /// `false`: a copy to or from another PC is encrypted only if that PC
+    /// wants it. Unset or `true`: this PC only copies encrypted; see
+    /// [`Settings::encrypts`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encrypt: Option<bool>,
 }
 
 /// Downloads/gannet in the home folder of the account the agent runs as.
@@ -65,6 +66,12 @@ impl Settings {
         self.receive_folder
             .clone()
             .unwrap_or_else(default_receive_folder)
+    }
+
+    /// Whether this PC only copies to and from other PCs encrypted: yes,
+    /// unless it was switched off.
+    pub fn encrypts(&self) -> bool {
+        self.encrypt != Some(false)
     }
 }
 
@@ -303,7 +310,7 @@ mod tests {
             receive_folder: Some(tmp.path().join("in")),
             ask_receive_folder: true,
             keep_awake: Some(false),
-            encrypt: true,
+            encrypt: Some(false),
         };
         s.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -319,6 +326,27 @@ mod tests {
         assert_eq!(Settings::load(&path).unwrap(), s2);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("[exports]"), "{text}");
+    }
+
+    #[test]
+    fn encrypts_unless_the_file_says_no() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        // Versions before 0.10.2 left the line out when it was off.
+        for (text, encrypts) in [
+            ("", true),
+            ("encrypt = true", true),
+            ("encrypt = false", false),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let s = Settings::load(&path).unwrap();
+            assert_eq!(s.encrypts(), encrypts, "{text:?}");
+            // Saving something else keeps what the file said.
+            s.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap(), s, "{text:?}");
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(Settings::load(&path).unwrap().encrypts(), "no file");
     }
 
     #[test]

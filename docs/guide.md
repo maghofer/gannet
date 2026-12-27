@@ -444,7 +444,7 @@ known, so the addresses are tried in the order they were found.
 In the window, the **Devices & Exports** tab has three parts: **This PC** (its
 name, whether others see it, where received files go), **Devices** (the trusted
 PCs, then the others nearby) and **Exports** (the folders it shares). The
-**Visible on the network** box: on, the agent listens (on `listen`, or
+**Visible on the network** switch: on, the agent listens (on `listen`, or
 0.0.0.0:7700) and announces itself; off, it stops listening and keeps the
 address (`visible = false` in settings.toml). Both apply at once, as does a
 changed listen address; copies already running carry on. On Linux, the window also
@@ -494,17 +494,22 @@ older still copy from each other as before, without names or trust.
 
 ### Encryption
 
-**Only copy encrypted** in Devices & Exports (`encrypt = true` in
+The **Encryption** switch in Devices & Exports (`encrypt = true` in
 settings.toml, from the agent's next start) makes this PC use only
 encrypted connections to other PCs: for copies, browsing, offers and
-requests to pair. It is off by default. In the window it applies at once;
-copies already running carry on as they are.
+requests to pair. It is on by default; `encrypt = false` turns it off. In the
+window it applies at once; copies already running carry on as they are.
 
-- One PC is enough: a connection is encrypted if either has it on. The
-  job's log then says "The connection is encrypted".
+- One PC is enough: a connection is encrypted if either has it on, and
+  unencrypted only if both have it off. The job's log says "The connection
+  is encrypted" when it is.
 - A PC that has it on never copies unencrypted instead. A PC whose gannet
   speaks protocol 13 or older (0.8.0 and before) can't connect to it, nor
-  the other way round; the error says which one to update.
+  the other way round; the error says which one to update. If you can't
+  update it, turn encryption off on the newer PC.
+- Before 0.10.2 it was off by default, and turning it off left no line in
+  settings.toml. After an update it is therefore on, unless the file says
+  `encrypt = false`.
 - `gannet info` shows when it is on.
 - A copy on one PC is not encrypted, as it crosses no network.
 
@@ -516,10 +521,17 @@ keeps out who only listens, but not someone who puts their own PC in between.
 What can still be seen is which PCs copy, when, and how much, as well as the names
 that PCs announce on the network.
 
+Turn it off only on wired networks you fully trust. Without it, anyone who
+can see the traffic, such as on a shared Wi-Fi or an office network, can read
+the files, and someone who can change the traffic can change them on the way.
+What you gain is processor time, and speed where the network is faster than
+the processors can encrypt.
+
 Encryption takes about half as much processor time again per GB, on both PCs
 together. In a test on a simulated 10 Gbit/s network, a copy ran at about
 1,145 MB/s instead of 1,160. `cargo run --release -p gannet-bench -- pull` compares
-the two on your own PCs.
+the two on your own PCs. Without a limit from the network, the same PCs
+reached about 1,900 MB/s without encryption and 1,400 with it.
 
 `gannet info` shows the agent's version, machine, name, settings file and exports;
 `gannet report <id>` prints a finished job's report.

@@ -26,6 +26,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
+    switch::Switch,
     tooltip::Tooltip,
     v_flex,
 };
@@ -1503,8 +1504,9 @@ impl RemoteView {
             .min_w_0()
             .child(
                 div().flex_none().child(
-                    Checkbox::new("visible-switch")
-                        .label("Visible on the network")
+                    Switch::new("visible-switch")
+                        .small()
+                        .accessibility_label(VISIBLE)
                         .checked(visible)
                         .disabled(self.switching)
                         .on_click(cx.listener(|this, checked: &bool, window, cx| {
@@ -1592,51 +1594,50 @@ impl RemoteView {
                 )
         });
         let encrypt_row = self.encrypts().map(|on| {
-            let help = "Off: copies are encrypted only if the other PC wants it";
+            let help = if on {
+                "Turn off only on wired networks you fully trust"
+            } else {
+                "Off: copies are encrypted only if the other PC wants it"
+            };
             h_flex()
-                .id("encrypt-settings")
-                .test_support()
-                .gap_2()
+                .gap_3()
                 .min_w_0()
                 .child(
-                    Checkbox::new("encrypt")
-                        .label("Only copy encrypted")
-                        .tooltip(
-                            "Nobody on the network can read what is copied between this PC \
-                             and others.",
-                        )
-                        .checked(on)
-                        .disabled(self.saving_receive)
-                        .on_click(cx.listener(|this, checked: &bool, window, cx| {
-                            let on = *checked;
-                            this.save_settings(
-                                SaveSlot::Encrypt,
-                                move |s| s.encrypt = Some(on),
-                                window,
-                                cx,
-                            );
-                        })),
+                    div().flex_none().child(
+                        Switch::new("encrypt")
+                            .small()
+                            .accessibility_label(ENCRYPTION)
+                            .checked(on)
+                            .disabled(self.saving_receive)
+                            .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                                let on = *checked;
+                                this.save_settings(
+                                    SaveSlot::Encrypt,
+                                    move |s| s.encrypt = Some(on),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
                 )
-                .when(!on, |this| {
-                    this.child(
-                        div()
-                            .id("encrypt-help")
-                            .test_support()
-                            .aria_label(help)
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(dim)
-                            .child(help),
-                    )
-                })
+                .child(
+                    div()
+                        .id("encrypt-help")
+                        .test_support()
+                        .aria_label(help)
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(dim)
+                        .child(help),
+                )
         });
         let body = v_flex()
             .px_2()
             .py_1()
             .child(setting("Name", name_row, cx))
-            .child(setting("Network", network_row, cx))
+            .child(setting(VISIBLE, network_row, cx))
             .children(firewall_row.map(|row| setting("Firewall", row, cx)))
-            .children(encrypt_row.map(|row| setting("Encryption", row, cx)))
+            .children(encrypt_row.map(|row| setting(ENCRYPTION, row, cx)))
             .children(receive_row.map(|row| setting("Received files", row, cx)))
             .when_some(self.name_error.clone(), |this, e| {
                 this.child(field_error("this-pc-name-error", e, cx))
@@ -1770,7 +1771,10 @@ impl RemoteView {
 }
 
 /// The width of the labels in This PC.
-const SETTING: gpui_kit::Pixels = px(110.);
+const SETTING: gpui_kit::Pixels = px(150.);
+/// The settings with a switch: their labels, also for screen readers.
+const VISIBLE: &str = "Visible on the network";
+const ENCRYPTION: &str = "Encryption";
 /// The widths of the tables on this page.
 const MARK: gpui_kit::Pixels = px(24.);
 const SYSTEM: gpui_kit::Pixels = px(84.);

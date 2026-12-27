@@ -629,6 +629,9 @@ fn format_info(i: &AgentInfo) -> String {
     }
     if i.encrypt {
         out.push_str("encrypts:  yes, only encrypted copies to and from other PCs\n");
+    } else if i.protocol_version >= 14 {
+        // Older agents can't encrypt at all.
+        out.push_str("encrypts:  only if the other PC wants it\n");
     }
     if i.exports.is_empty() {
         out.push_str("exports:   none\n");
@@ -1851,6 +1854,11 @@ mod tests {
             ..named
         });
         assert!(text.contains("encrypts:  yes"), "{text}");
+        let off = format_info(&AgentInfo {
+            protocol_version: 14,
+            ..AgentInfo::default()
+        });
+        assert!(off.contains("encrypts:  only if the other PC"), "{off}");
         let none = format_info(&AgentInfo::default());
         assert!(none.contains("exports:   none"), "{none}");
         assert!(Cli::try_parse_from(["gannet", "report", "3"]).is_ok());
