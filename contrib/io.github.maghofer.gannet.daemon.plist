@@ -3,7 +3,8 @@
 <!--
 launchd file that starts the gannet agent with the Mac, before anyone logs in.
 For a Mac that you use with a screen, switch on "Start when I log in" in
-gannet's Settings instead. Nobody has tried this file on a real Mac yet.
+gannet's Settings instead. This file has only had a short test on one of
+GitHub's Macs.
 
 Install, in the folder of the unpacked gannet-…-macos-arm64.tar.gz:
   sudo mkdir -p /usr/local/bin

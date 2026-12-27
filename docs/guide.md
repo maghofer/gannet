@@ -666,7 +666,7 @@ With ufw (Ubuntu, Debian, when `sudo ufw status` says active):
 
 ### macOS
 
-Nobody has tried this part on a real Mac yet. Please
+This part has only had short tests on one of GitHub's Macs, none on a Mac in use. Please
 [tell us](https://github.com/maghofer/gannet/issues) what works and what doesn't.
 
 **A Mac you log in to:** switch on **Start when I log in** in Settings, under
@@ -711,6 +711,11 @@ Good to know:
   `/usr/local/bin/gannet-agent` in System Settings › Privacy & Security › Full Disk
   Access. macOS can't ask you for this while nobody is logged in. It may be needed again
   after an update.
+- From macOS 15 on, macOS may keep the agent from the local network without asking, because
+  it runs as your account. This Mac then can't find or reach other PCs, or fetch what they
+  send. Apple describes
+  [a setting](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#macOS-considerations)
+  that allows a network for all programs (macOS 15.5 or newer).
 - With FileVault on, the Mac waits for a password after it starts, and the agent with it.
 - The log is `~/Library/Logs/gannet-agent.log`.
 - Don't use this together with **Start when I log in**: only one agent can run per account.
