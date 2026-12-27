@@ -1,5 +1,5 @@
 //! The unfinished files of a copy that was cancelled. A copy that is paused,
-//! failed or was interrupted keeps its `.partial` files, to go on where it
+//! failed, also one that is tried again, or was interrupted keeps its `.partial` files, to go on where it
 //! stopped; one that was cancelled is not wanted any more, and they would only
 //! take up room.
 
@@ -67,14 +67,15 @@ pub(super) fn discard(inner: &Inner, job: &Job) {
 
 impl AgentService {
     /// Cancel `id` if it is a paused copy, of this run of the agent or an
-    /// earlier one. Its unfinished files go in the background: a share may
-    /// take a while to answer. `false` if it is something else.
-    pub(super) fn cancel_paused(&self, id: u64) -> bool {
+    /// earlier one, or one that broke off and waits to be tried again. Its
+    /// unfinished files go in the background: a share may take a while to
+    /// answer. `false` if it is something else.
+    pub(super) fn cancel_waiting(&self, id: u64) -> bool {
         let job = self.job(id).ok();
         let key = match &job {
             Some(job) => {
                 let paused = matches!(&*lock(&job.outcome), Some(Outcome::Paused));
-                paused.then(|| job.key.clone())
+                (paused || self.tries_again(job)).then(|| job.key.clone())
             }
             None => {
                 let history = lock(&self.inner.history);
@@ -95,6 +96,7 @@ impl AgentService {
                 return true;
             }
         }
+        self.stop_trying(id);
         let inner = Arc::clone(&self.inner);
         std::thread::spawn(move || {
             match job {

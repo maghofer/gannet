@@ -847,7 +847,7 @@ impl JobsView {
         let Some(card) = self.card(id).filter(|c| pane::can_cancel(c)) else {
             return;
         };
-        if card.job.is_none() || card.row.status == RowStatus::Waiting && !card.row.running {
+        if card.job.is_none() {
             self.stop(card);
         } else if card.is_check() {
             pane::confirm_cancel_check(self.link.clone(), id, card.name(), window, cx);
@@ -861,8 +861,7 @@ impl JobsView {
                 true => format!("the copy to {}", card.row.dest),
                 false => card.name(),
             };
-            let paused = !card.row.running;
-            pane::confirm_cancel(self.link.clone(), jobs, what, paused, window, cx);
+            pane::confirm_cancel(self.link.clone(), jobs, what, card.row.status, window, cx);
         }
     }
 

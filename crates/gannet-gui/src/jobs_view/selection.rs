@@ -78,10 +78,7 @@ fn drops_unfinished(card: &Card) -> bool {
     if !card.targets.is_empty() {
         return card.targets.iter().any(drops_unfinished);
     }
-    card.job.is_some()
-        && !card.is_check()
-        && pane::can_cancel(card)
-        && card.row.status != RowStatus::Waiting
+    card.job.is_some() && !card.is_check() && pane::can_cancel(card)
 }
 
 /// Whether the row can be taken out of the list.

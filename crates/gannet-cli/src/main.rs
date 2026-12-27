@@ -155,8 +155,8 @@ enum Cmd {
         #[arg(long)]
         detach: bool,
     },
-    /// Stop a job, also a paused one, for good: files copied stay, unfinished
-    /// ones are deleted. `gannet resume` still copies what is missing.
+    /// Stop a job for good, also one that is paused or waits to be tried again:
+    /// files copied stay, unfinished ones are deleted. `gannet resume` still copies what is missing.
     Cancel {
         /// Job ID.
         id: u64,

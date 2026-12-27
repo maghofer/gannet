@@ -251,7 +251,8 @@ impl JobsView {
             .when(row.status == RowStatus::Waiting, |this| {
                 this.child(
                     small_button(format!("stop-trying-{id}"), "Stop trying")
-                        .on_click(move |_, _, _| link.cancel(id)),
+                        .tooltip("Unfinished files stay, and Resume goes on with them")
+                        .on_click(move |_, _, _| link.pause(id)),
                 )
             })
             .when(change_target, |this| {
@@ -699,13 +700,16 @@ pub fn row_menu(menu: PopupMenu, card: &Card, view: WeakEntity<JobsView>) -> Pop
                     .on_click(on_view(JobsView::cancel_row)),
             )
     })
-    .when(!row.running && row.status == RowStatus::Paused, |menu| {
-        menu.separator().item(
-            PopupMenuItem::new("Cancel")
-                .danger()
-                .on_click(on_view(JobsView::cancel_row)),
-        )
-    })
+    .when(
+        !row.running && matches!(row.status, RowStatus::Paused | RowStatus::Waiting),
+        |menu| {
+            menu.separator().item(
+                PopupMenuItem::new("Cancel")
+                    .danger()
+                    .on_click(on_view(JobsView::cancel_row)),
+            )
+        },
+    )
     .when_some(delete, |menu, delete| menu.separator().item(delete))
 }
 
@@ -768,20 +772,27 @@ pub fn can_cancel(card: &Card) -> bool {
 }
 
 /// Ask before cancelling `jobs`, the targets of one transfer (`name`): the
-/// files copied stay, the unfinished ones are deleted. `paused`: none of them
-/// runs now.
+/// files copied stay, the unfinished ones are deleted. `status` is that of
+/// all of them.
 pub fn confirm_cancel(
     link: AgentLink,
     jobs: Vec<u64>,
     name: String,
-    paused: bool,
+    status: RowStatus,
     window: &mut Window,
     cx: &mut App,
 ) {
     use gpui_kit::component::WindowExt as _;
-    let later = match paused {
-        true => "To keep those for later, leave it paused.",
-        false => "To go on with those later, pause it instead.",
+    let (later, keep) = match status {
+        RowStatus::Paused => ("To keep those for later, leave it paused.", "Keep it"),
+        RowStatus::Waiting => (
+            "To keep those for later, use Stop trying instead.",
+            "Keep trying",
+        ),
+        _ => (
+            "To go on with those later, pause it instead.",
+            "Keep copying",
+        ),
     };
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (link, jobs) = (link.clone(), jobs.clone());
@@ -791,7 +802,7 @@ pub fn confirm_cancel(
                 "Files already copied stay, unfinished ones are deleted. {later}"
             ))
             .ok_text("Cancel transfer")
-            .cancel_text(if paused { "Keep it" } else { "Keep copying" })
+            .cancel_text(keep)
             .show_cancel(true)
             .on_ok(move |_, _, _| {
                 jobs.iter().for_each(|id| link.cancel(*id));

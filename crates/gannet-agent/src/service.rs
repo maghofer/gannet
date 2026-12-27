@@ -245,8 +245,8 @@ struct Inner {
     /// Copies from another PC that failed because it went away, and when
     /// to try them again, by job.
     retries: Mutex<HashMap<u64, Retry>>,
-    /// Failed copies the user told not to try again (Cancel on a waiting
-    /// copy).
+    /// Failed copies the user told not to try again (Pause or Cancel on a
+    /// waiting copy).
     given_up: Mutex<HashMap<u64, u32>>,
     /// Files & Filters listings of files on this PC.
     previews: crate::preview::Previews,
@@ -262,8 +262,8 @@ struct Inner {
     moves: moves::Moves,
     /// Jobs of earlier runs, read from the state directory at start.
     history: Mutex<BTreeMap<u64, PastJob>>,
-    /// Paused copies that were cancelled and whose unfinished files are being
-    /// deleted, by key: they can't start before that is done.
+    /// Copies that were cancelled while they did not run and whose unfinished
+    /// files are being deleted, by key: they can't start before that is done.
     discarding: Mutex<HashSet<String>>,
     next_id: AtomicU64,
     /// The settings file and what it holds now.
@@ -2458,9 +2458,15 @@ impl AgentService {
     }
 
     /// Pause a job: a running one stops and keeps its journal, a queued
-    /// one leaves the queue. Either is listed as paused until resumed.
+    /// one leaves the queue. Either is listed as paused until resumed. One
+    /// that waits to try again no longer does, and is listed as failed.
     fn pause_job(&self, id: u64) -> Result<(), Status> {
         let job = self.job(id)?;
+        if self.tries_again(&job) {
+            self.stop_trying(id);
+            job.note("info", "Stopped trying again");
+            return Ok(());
+        }
         if !job.is_running() {
             return Err(Status::failed_precondition(format!("job {id} has ended")));
         }
@@ -2476,6 +2482,16 @@ impl AgentService {
         }
         job.progress.cancel();
         Ok(())
+    }
+
+    /// Whether `job` broke off and waits to be tried again.
+    fn tries_again(&self, job: &Job) -> bool {
+        job.was_lost().is_some() && !lock(&self.inner.given_up).contains_key(&job.id)
+    }
+
+    fn stop_trying(&self, id: u64) {
+        lock(&self.inner.given_up).insert(id, 0);
+        lock(&self.inner.retries).remove(&id);
     }
 
     /// End a queued job with `outcome` without running it; `false` if it
@@ -3453,15 +3469,12 @@ impl Agent for AgentService {
         req: Request<JobRef>,
     ) -> Result<Response<CancelJobResponse>, Status> {
         let id = req.into_inner().id;
-        if self.cancel_paused(id) {
+        if self.cancel_waiting(id) {
             return Ok(Response::new(CancelJobResponse {}));
         }
         let job = self.job(id)?;
         if !job.is_running() {
-            // A copy waiting to try again: stop trying.
-            lock(&self.inner.retries).remove(&job.id);
-            lock(&self.inner.given_up).insert(job.id, 0);
-            job.note("info", "Stopped trying again");
+            // Ended meanwhile.
             return Ok(Response::new(CancelJobResponse {}));
         }
         job.note("info", "Cancel asked");

@@ -40,8 +40,8 @@ another; the others wait as queued. `gannet pause <id>` stops a job (a queued
 one leaves the queue) and `gannet resume <id>` runs a paused, cancelled,
 failed or interrupted job again, copying only what is not verified yet.
 Pausing keeps the unfinished files (`name.partial`), so that a large one goes on
-where it stopped. `gannet cancel <id>`, which also takes a paused job, deletes
-them; the files that were copied stay.
+where it stopped. `gannet cancel <id>` deletes them, also those of a job that is
+paused or waits to be tried again; the files that were copied stay.
 `gannet copy --move ...` moves instead: once the copy is done with nothing
 failed, each original whose copy was verified (and that has not changed
 since) is deleted, then the folders that left empty and the empty ones that
@@ -63,7 +63,8 @@ it is resumed by the same rules.
   for 30 seconds while the others wait leaves the copy, and the others go on. The
   agent tries it again by itself (not with `--no-auto-resume`): a full one once
   there is room for the rest, one that went away once its folder is back, for
-  about an hour.
+  about an hour. `gannet pause <id>`, or **Stop trying** in the window, ends the
+  tries and keeps its unfinished files.
 - A file that can't be written at one target fails only there, and files that
   exist already are looked at, and decided, for each target.
 - On one PC, the copy starts when the disks of all its targets are free. Copies
@@ -215,8 +216,8 @@ that isn't finished is stopped, after a question, and its unfinished files are
 deleted. **Undo**, for a few seconds, brings the rows back.
 
 **Pause** keeps the unfinished files, so that **Resume** goes on where a large one
-stopped. **Cancel**, also for a paused transfer, deletes them; the files that were
-copied stay.
+stopped. **Cancel** deletes them, also those of a transfer that is paused or waits to
+be tried again; the files that were copied stay.
 
 **New transfer** adds a draft and sets it up in the lower part: From and To side
 by side, each either this PC or a device, with an arrow between them that says

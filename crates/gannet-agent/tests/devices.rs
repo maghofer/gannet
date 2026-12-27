@@ -11,7 +11,9 @@ use gannet_api::Endpoint;
 use gannet_api::tonic::Code;
 use gannet_api::tonic::transport::Channel;
 use gannet_api::v1::agent_client::AgentClient;
-use gannet_api::v1::{DeviceAddress, ListDevicesRequest};
+use gannet_api::v1::{DeviceAddress, JobState, JobStatus, ListDevicesRequest};
+
+type Client = AgentClient<Channel>;
 
 fn endpoint(dir: &Path) -> Endpoint {
     if cfg!(windows) {
@@ -263,36 +265,65 @@ async fn waits_and_tries_again(tmp: &tempfile::TempDir, state: &std::path::Path,
         last = Some(s);
     }
     assert!(last.as_ref().unwrap().retry_in_ms > 0, "{last:?}");
-    let mut waiting = None;
+    let j = listed(&mut client, |j| j.retry_in_ms > 0).await;
+    assert_eq!(j.state, JobState::Failed as i32);
+    assert!(j.retry_in_ms <= 5_000, "{}", j.retry_in_ms);
+    assert_eq!(j.retries, 0);
+    // As if it had got a part of a large file.
+    let partial = part_of_a_file(state, &tmp.path().join("dst"));
+
+    // Pause on a waiting copy stops the tries, and it can go on later.
+    let job = |id| gannet_api::v1::JobRef { id };
+    client.pause_job(job(j.id)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let after = listed(&mut client, |x| x.id == j.id).await;
+    assert_eq!(after.state, JobState::Failed as i32);
+    assert_eq!(after.retry_in_ms, 0);
+    assert!(partial.exists());
+    client.pause_job(job(j.id)).await.unwrap_err();
+    client.resume_job(job(j.id)).await.unwrap();
+    let j = listed(&mut client, |x| x.retry_in_ms > 0).await;
+    assert!(partial.exists());
+
+    // Cancel stops them for good, and takes the part along.
+    client.cancel_job(job(j.id)).await.unwrap();
+    let after = listed(&mut client, |x| x.state == JobState::Cancelled as i32).await;
+    assert_eq!((after.id, after.retry_in_ms), (j.id, 0));
+    assert!(!partial.exists());
+}
+
+/// The first listed job that is `such`, once there is one.
+async fn listed(client: &mut Client, such: impl Fn(&JobStatus) -> bool) -> JobStatus {
     for _ in 0..200 {
-        let jobs = client
-            .list_jobs(gannet_api::v1::ListJobsRequest {})
-            .await
-            .unwrap()
-            .into_inner()
-            .jobs;
-        if let Some(j) = jobs.into_iter().find(|j| j.retry_in_ms > 0) {
-            waiting = Some(j);
-            break;
+        let jobs = client.list_jobs(gannet_api::v1::ListJobsRequest {}).await;
+        let jobs = jobs.unwrap().into_inner().jobs;
+        if let Some(j) = jobs.into_iter().find(&such) {
+            return j;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let j = waiting.expect("the copy never waited to try again");
-    assert_eq!(j.state, gannet_api::v1::JobState::Failed as i32);
-    assert!(j.retry_in_ms <= 5_000, "{}", j.retry_in_ms);
-    assert_eq!(j.retries, 0);
-    // Cancel on a waiting copy stops the tries.
-    client
-        .cancel_job(gannet_api::v1::JobRef { id: j.id })
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let jobs = client
-        .list_jobs(gannet_api::v1::ListJobsRequest {})
-        .await
+    panic!("no job is like that");
+}
+
+/// Note a file as partly copied to `dest` in the only job's journal, and
+/// return its `.partial`.
+fn part_of_a_file(state: &std::path::Path, dest: &std::path::Path) -> std::path::PathBuf {
+    use gannet_core::journal::{Journal, SqliteJournal};
+    std::fs::create_dir_all(dest).unwrap();
+    let big = state.join("big.bin");
+    std::fs::write(&big, vec![0; 2 << 20]).unwrap();
+    let mut entry = gannet_core::scan::scan(&big).unwrap().entries.remove(0);
+    entry.rel_path = "big.bin".into();
+    let journal = std::fs::read_dir(state.join("jobs"))
         .unwrap()
-        .into_inner()
-        .jobs;
-    let after = jobs.iter().find(|x| x.id == j.id).expect("still listed");
-    assert_eq!(after.retry_in_ms, 0);
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "db"))
+        .expect("a journal");
+    let mut journal = SqliteJournal::open(journal).unwrap();
+    journal.add_entry(&entry).unwrap();
+    let row = journal.records().unwrap().remove(0);
+    journal.set_checkpoint(row.entry.id, 1 << 20).unwrap();
+    let partial = dest.join("big.bin.partial");
+    std::fs::rename(&big, &partial).unwrap();
+    partial
 }
