@@ -1112,6 +1112,54 @@ async fn shows_the_agents_job_and_cancels_it(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// A paused job can still be cancelled, which deletes what it did not finish.
+#[gpui_kit::test]
+async fn a_paused_job_is_cancelled(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "cancel-paused", RecentPeers::default()).await;
+    pump(cx, &view, |v| v.has_jobs());
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.open_detail(1, window, cx));
+    })
+    .unwrap();
+    click(cx, handle, "tool-pause");
+    wait_until(cx, "Resume in the pane", |cx| shown(cx, handle, "resume-1"));
+    click(cx, handle, "tool-cancel");
+    assert!(agent.cancelled.lock().unwrap().is_empty(), "it asks");
+    click_label(cx, handle, "Cancel transfer");
+    wait_until(cx, "the cancel to reach the agent", |_| {
+        *agent.cancelled.lock().unwrap() == [1]
+    });
+}
+
+/// A copy that waits to be tried again: Stop trying keeps what it has, so
+/// that is a pause. Cancel deletes the unfinished files, and asks first.
+#[gpui_kit::test]
+async fn a_copy_that_waits_is_stopped_or_cancelled(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "stop-trying", RecentPeers::default()).await;
+    let mut waits = target_job(31, 0, JobState::Failed);
+    waits.request = None;
+    waits.retry_in_ms = 20_000;
+    agent.more.lock().unwrap().push(waits);
+    pump(cx, &view, |v| v.has_jobs());
+    wait_until(cx, "the row", |cx| {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |v, cx| v.open_detail(31, window, cx));
+        })
+        .unwrap();
+        shown(cx, handle, "stop-trying-31")
+    });
+    click(cx, handle, "stop-trying-31");
+    wait_until(cx, "the tries to end", |_| {
+        *agent.paused.lock().unwrap() == [31]
+    });
+    click(cx, handle, "tool-cancel");
+    assert!(agent.cancelled.lock().unwrap().is_empty(), "it asks");
+    click_label(cx, handle, "Cancel transfer");
+    wait_until(cx, "the cancel to reach the agent", |_| {
+        *agent.cancelled.lock().unwrap() == [31]
+    });
+}
+
 /// Pause in the toolbar reaches the agent; the paused job then offers
 /// Resume, which runs it again and moves the detail to the new job.
 #[gpui_kit::test]

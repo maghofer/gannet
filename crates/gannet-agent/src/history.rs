@@ -12,7 +12,7 @@ use gannet_api::v1::{FailedFile, JobState, JobStatus, RenamedFile, SubmitJobRequ
 use serde::{Deserialize, Serialize};
 
 use crate::check::{CheckNote, CheckSpec, RESULTS_SUFFIX};
-use crate::report::{FileNote, RenamedNote};
+use crate::report::{FileNote, LogNote, RenamedNote};
 
 /// Suffix of the file written when a run starts.
 pub const JOB_SUFFIX: &str = ".job.json";
@@ -117,7 +117,7 @@ struct StoredReport {
     renamed: Vec<RenamedNote>,
     conflicts: Vec<String>,
     conflict_files: Vec<crate::report::ConflictNote>,
-    log: Vec<crate::report::LogNote>,
+    log: Vec<LogNote>,
     compared_by_hash: u64,
     moved: Option<u64>,
     not_moved: Vec<FileNote>,
@@ -146,6 +146,35 @@ impl PastJob {
     /// Resolve); `None` for runs of agents that did not record it.
     pub fn request(&self) -> Option<SubmitJobRequest> {
         self.start.as_ref().filter(|s| s.check.is_none())?.request()
+    }
+
+    /// Note, here and in its `report`, that this paused copy was cancelled:
+    /// `bytes` that were done are not any more, and `said` goes into its log.
+    pub fn cancel(
+        &mut self,
+        report: &Path,
+        bytes: u64,
+        said: Option<(&str, String)>,
+    ) -> std::io::Result<()> {
+        let s = &mut self.status;
+        s.state = JobState::Cancelled as i32;
+        s.bytes_done = s.bytes_done.saturating_sub(bytes);
+        s.bytes_skipped = s.bytes_skipped.min(s.bytes_done);
+        let mut lines = vec![LogNote::now("info", "Cancel asked")];
+        lines.extend(said.map(|(level, text)| LogNote::now(level, text)));
+        s.log.extend(lines.iter().cloned().map(Into::into));
+        // The rest of the report stays as it is.
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(report)?)?;
+        json["state"] = "cancelled".into();
+        json["bytes_done"] = s.bytes_done.into();
+        if let Some(log) = json["log"].as_array_mut() {
+            for line in &lines {
+                log.push(serde_json::to_value(line)?);
+            }
+        }
+        let tmp = report.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&json)?)?;
+        std::fs::rename(&tmp, report)
     }
 }
 

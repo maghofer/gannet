@@ -251,7 +251,8 @@ impl JobsView {
             .when(row.status == RowStatus::Waiting, |this| {
                 this.child(
                     small_button(format!("stop-trying-{id}"), "Stop trying")
-                        .on_click(move |_, _, _| link.cancel(id)),
+                        .tooltip("Unfinished files stay, and Resume goes on with them")
+                        .on_click(move |_, _, _| link.pause(id)),
                 )
             })
             .when(change_target, |this| {
@@ -699,6 +700,16 @@ pub fn row_menu(menu: PopupMenu, card: &Card, view: WeakEntity<JobsView>) -> Pop
                     .on_click(on_view(JobsView::cancel_row)),
             )
     })
+    .when(
+        !row.running && matches!(row.status, RowStatus::Paused | RowStatus::Waiting),
+        |menu| {
+            menu.separator().item(
+                PopupMenuItem::new("Cancel")
+                    .danger()
+                    .on_click(on_view(JobsView::cancel_row)),
+            )
+        },
+    )
     .when_some(delete, |menu, delete| menu.separator().item(delete))
 }
 
@@ -743,7 +754,8 @@ pub fn confirm_cancel_check(
 }
 
 /// Whether Cancel does something for `card`: a job that runs or waits,
-/// something sent that nobody took yet, another PC's copy from this one.
+/// or is paused, something sent that nobody took yet, another PC's copy from
+/// this one.
 pub fn can_cancel(card: &Card) -> bool {
     if !card.targets.is_empty() {
         card.targets.iter().any(can_cancel)
@@ -754,30 +766,43 @@ pub fn can_cancel(card: &Card) -> bool {
     } else {
         card.job.is_some()
             && !card.row.cancelling
-            && (card.row.running || card.row.status == RowStatus::Waiting)
+            && (card.row.running
+                || matches!(card.row.status, RowStatus::Waiting | RowStatus::Paused))
     }
 }
 
-/// Ask before cancelling `jobs`, the targets of one transfer (`name`): what
-/// was copied stays, and running it again continues where it stopped.
+/// Ask before cancelling `jobs`, the targets of one transfer (`name`): the
+/// files copied stay, the unfinished ones are deleted. `status` is that of
+/// all of them.
 pub fn confirm_cancel(
     link: AgentLink,
     jobs: Vec<u64>,
     name: String,
+    status: RowStatus,
     window: &mut Window,
     cx: &mut App,
 ) {
     use gpui_kit::component::WindowExt as _;
+    let (later, keep) = match status {
+        RowStatus::Paused => ("To keep those for later, leave it paused.", "Keep it"),
+        RowStatus::Waiting => (
+            "To keep those for later, use Stop trying instead.",
+            "Keep trying",
+        ),
+        _ => (
+            "To go on with those later, pause it instead.",
+            "Keep copying",
+        ),
+    };
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (link, jobs) = (link.clone(), jobs.clone());
         alert
             .title(format!("Cancel {name}?"))
-            .description(
-                "What was copied so far stays. Resume runs it again and copies only \
-                 what is missing.",
-            )
+            .description(format!(
+                "Files already copied stay, unfinished ones are deleted. {later}"
+            ))
             .ok_text("Cancel transfer")
-            .cancel_text("Keep copying")
+            .cancel_text(keep)
             .show_cancel(true)
             .on_ok(move |_, _, _| {
                 jobs.iter().for_each(|id| link.cancel(*id));

@@ -186,11 +186,11 @@ impl PartialSink for FaultySink {
         size: u64,
         at: u64,
         hasher: &mut Hasher,
-        read: &mut dyn FnMut(u64),
+        read: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<Box<dyn PartialWriter>> {
         Ok(self.wrap(rel, self.inner.resume(rel, size, at, hasher, read)?))
     }
-    fn read_back(&self, rel: &str, read: &mut dyn FnMut(u64)) -> io::Result<(u64, Digest)> {
+    fn read_back(&self, rel: &str, read: &mut dyn FnMut(u64) -> bool) -> io::Result<(u64, Digest)> {
         self.inner.read_back(rel, read)
     }
     fn reachable(&self) -> io::Result<()> {
@@ -892,7 +892,7 @@ impl PartialSink for SimDisk {
         _: u64,
         at: u64,
         hasher: &mut Hasher,
-        _: &mut dyn FnMut(u64),
+        _: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<Box<dyn PartialWriter>> {
         let files = lock(&self.fs).files();
         let there = files.get(rel).ok_or(io::ErrorKind::NotFound)?;
@@ -907,7 +907,7 @@ impl PartialSink for SimDisk {
             at,
         }))
     }
-    fn read_back(&self, rel: &str, _: &mut dyn FnMut(u64)) -> io::Result<(u64, Digest)> {
+    fn read_back(&self, rel: &str, _: &mut dyn FnMut(u64) -> bool) -> io::Result<(u64, Digest)> {
         lock(&self.fs).hash_file(rel)
     }
     fn flush_group(&self, _: &str) -> io::Result<()> {

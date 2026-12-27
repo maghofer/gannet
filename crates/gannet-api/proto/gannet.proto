@@ -15,10 +15,12 @@ service Agent {
   // The agent's jobs, newest 200: this run's and, from the reports in its
   // state directory, earlier runs' (ended or interrupted).
   rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
-  // Ask a job to stop. Unfinished files are fetched by the next run.
+  // Ask a job to stop for good, also one that is paused or waits to be tried
+  // again: the files it copied stay, the unfinished ones are deleted. ResumeJob still fetches what is missing.
   rpc CancelJob(JobRef) returns (CancelJobResponse);
-  // Pause a job: a running one stops and keeps its journal, a queued one
+  // Pause a job: a running one stops and keeps its unfinished files, a queued one
   // leaves the queue. It is listed as paused and never resumes by itself.
+  // One that waits to be tried again no longer does, and stays failed.
   rpc PauseJob(JobRef) returns (PauseJobResponse);
   // Run an ended job again (paused, cancelled, failed, interrupted, or done
   // with failures), fetching only what is not verified yet. The old entry

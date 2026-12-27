@@ -173,10 +173,11 @@ impl Snapshot {
     pub fn merge(&mut self, job: JobStatus) -> bool {
         let id = job.id;
         if is_running(&job) {
-            self.pace
-                .entry(id)
-                .or_default()
-                .sample(job.elapsed_ms, bytes_moved(&job));
+            self.pace.entry(id).or_default().sample(
+                job.elapsed_ms,
+                bytes_moved(&job),
+                job.bytes_skipped,
+            );
             // The graph is of the copy, not of the read back after it.
             if list_share(&job).or(read_back_share(&job)).is_none() {
                 self.graphs.entry(id).or_default().sample(&job);
@@ -1025,7 +1026,9 @@ fn one_line(reason: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Pace {
     samples: std::collections::VecDeque<(u64, u64)>,
-    /// Elapsed ms when bytes last grew.
+    /// Bytes that were there before, as far as it looked.
+    skipped: u64,
+    /// Elapsed ms when either last grew.
     moved_at: u64,
 }
 
@@ -1037,18 +1040,22 @@ const PACE_SETTLE_MS: u64 = 2_000;
 const STALL_MS: u64 = 4_000;
 
 impl Pace {
-    /// Take a status of the job (its elapsed time and bytes done). Fewer
-    /// bytes than before start over: the job reads back what it copied.
-    pub fn sample(&mut self, elapsed_ms: u64, bytes_done: u64) {
+    /// Take a status of the job (its elapsed time, bytes done, and those
+    /// `skipped` as there before). Fewer bytes than before start over: the job
+    /// reads back what it copied.
+    pub fn sample(&mut self, elapsed_ms: u64, bytes_done: u64, skipped: u64) {
         if self.samples.back().is_some_and(|&(_, b)| bytes_done < b) {
             self.samples.clear();
         }
         match self.samples.back() {
             Some(&(t, _)) if elapsed_ms <= t => return,
-            Some(&(_, b)) if bytes_done > b => self.moved_at = elapsed_ms,
+            Some(&(_, b)) if bytes_done > b || skipped > self.skipped => {
+                self.moved_at = elapsed_ms;
+            }
             None => self.moved_at = elapsed_ms,
             _ => {}
         }
+        self.skipped = skipped;
         self.samples.push_back((elapsed_ms, bytes_done));
         while self.samples.len() > 2
             && self
@@ -1117,7 +1124,9 @@ fn bytes_moved(job: &JobStatus) -> u64 {
     }
     match read_back_share(job) {
         Some(_) => job.bytes_read_back,
-        None => job.bytes_done,
+        // Not what was there before: found in a moment when a copy goes on, it
+        // looked like many gigabytes a second.
+        None => job.bytes_done.saturating_sub(job.bytes_skipped),
     }
 }
 
@@ -2219,6 +2228,30 @@ mod tests {
         assert_eq!(file_share(&file("done", 200, Some(200), false)), None);
     }
 
+    /// Going on after a pause, what is there already is found in a moment. That
+    /// is no speed, and no standstill either.
+    #[test]
+    fn what_was_there_before_is_no_speed() {
+        const GB: u64 = 1_000_000_000;
+        let mut s = Snapshot::default();
+        let mut j = job(1, JobState::Running, 0, 100 * GB);
+        for ms in (0..=8_000).step_by(500) {
+            j.elapsed_ms = ms;
+            j.bytes_skipped = if ms < 1_000 { 0 } else { 40 * GB };
+            j.bytes_done = j.bytes_skipped + ms * (GB / 10_000);
+            s.apply_list(vec![j.clone()]);
+        }
+        let pace = &s.pace[&1];
+        assert_eq!(pace.speed(), Some(GB / 10));
+        let mut finding = Pace::default();
+        for sec in 0..10 {
+            finding.sample(sec * 1000, 0, sec * GB);
+        }
+        assert!(!finding.stalled());
+        finding.sample(14_000, 0, 9 * GB);
+        assert!(finding.stalled());
+    }
+
     /// Time left follows the recent speed, not the whole run's average; a
     /// copy that stops moving says so instead of counting up.
     #[test]
@@ -2226,10 +2259,10 @@ mod tests {
         let mut pace = Pace::default();
         // 1 GB/s for 10 s, then 100 MB/s.
         for s in 0..=10u64 {
-            pace.sample(s * 1000, s * 1_000_000_000);
+            pace.sample(s * 1000, s * 1_000_000_000, 0);
         }
         for s in 11..=20u64 {
-            pace.sample(s * 1000, 10_000_000_000 + (s - 10) * 100_000_000);
+            pace.sample(s * 1000, 10_000_000_000 + (s - 10) * 100_000_000, 0);
         }
         assert_eq!(pace.speed(), Some(100_000_000));
         let j = JobStatus {
@@ -2245,7 +2278,7 @@ mod tests {
         assert_eq!(row.speed, "100.0 MB/s");
         // No bytes for 4 s.
         for s in 21..=24u64 {
-            pace.sample(s * 1000, 11_000_000_000);
+            pace.sample(s * 1000, 11_000_000_000, 0);
         }
         assert!(pace.stalled());
         let row = JobRow::with_pace(&j, false, Some(&pace));

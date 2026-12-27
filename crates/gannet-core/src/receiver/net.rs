@@ -54,7 +54,9 @@ pub struct Progress {
     pub bytes_total: AtomicU64,
     /// Files committed or skipped so far.
     pub files_done: AtomicU64,
-    /// Bytes committed, skipped or received so far.
+    /// Bytes committed, skipped or written so far. Those that arrived and
+    /// wait to be written don't count yet: they can be hundreds of megabytes,
+    /// and would look like a burst at the start.
     pub bytes_done: AtomicU64,
     /// Part of `bytes_done` that was already complete when the job started
     /// (resume). Subtract it to get the transfer rate.
@@ -133,7 +135,8 @@ impl std::fmt::Debug for OnEnded {
 /// How far one file is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Amount {
-    /// Bytes of it that arrived, with those an earlier run left.
+    /// Bytes of it that arrived and are written, with those an earlier run
+    /// left.
     pub received: u64,
     /// Bytes of it read back from disk, once that began.
     pub read_back: Option<u64>,
@@ -165,7 +168,14 @@ impl Progress {
     }
 
     pub(super) fn add(counter: &AtomicU64, n: u64) {
-        counter.fetch_add(n, Ordering::Relaxed);
+        counter.fetch_add(n, Ordering::Release);
+    }
+
+    /// Count `n` less.
+    pub(super) fn take(counter: &AtomicU64, n: u64) {
+        let _ = counter.try_update(Ordering::Release, Ordering::Relaxed, |c| {
+            Some(c.saturating_sub(n))
+        });
     }
 
     /// The files being received right now (one per busy stream), by path
@@ -197,7 +207,7 @@ impl Progress {
         lock(&self.amounts).entry(file).or_default().received = at;
     }
 
-    /// `bytes` of `file` arrived so far.
+    /// `bytes` of `file` arrived and are written so far.
     pub(super) fn received(&self, file: FileId, bytes: u64) {
         // It may have failed meanwhile.
         if let Some(amount) = lock(&self.amounts).get_mut(&file) {
@@ -1310,14 +1320,14 @@ impl Sockets<'_> {
         // finds the stream in the list.
         let mut open = lock(&self.open);
         if !any_live(self.targets) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            gannet_sys::net::hang_up(stream);
         }
         open.push(Arc::clone(stream));
     }
 
     fn shut_down(&self) {
         for sock in lock(&self.open).iter() {
-            let _ = sock.shutdown(std::net::Shutdown::Both);
+            gannet_sys::net::hang_up(sock);
         }
     }
 }
@@ -1737,10 +1747,7 @@ impl StreamLane<'_> {
         }
         let skip = from.saturating_sub(at).min(len);
         let cmd = WriteCmd::Data(Arc::clone(block), skip as usize);
-        if self.lane.push(self.target, local, cmd) {
-            self.target.progress.received(local, end);
-            Progress::add(&self.target.progress.bytes_done, len - skip);
-        } else {
+        if !self.lane.push(self.target, local, cmd) {
             // It failed there, or the target leaves: then the writer keeps
             // what is durable.
             self.lane.push_now(WriteCmd::GiveBack(None));
@@ -1916,18 +1923,11 @@ impl NetLoop<'_> {
                     work.again = true;
                     let mut parts = Vec::new();
                     for l in &mut self.lanes {
-                        let Some((local, at)) = l.let_go() else {
+                        let Some((local, _)) = l.let_go() else {
                             continue;
                         };
                         l.lane.push_now(WriteCmd::Relist(work.entry.clone()));
-                        // What was there or arrived of it no longer counts.
-                        let progress = &l.target.progress;
-                        let less = |n: &AtomicU64, by| n.fetch_sub(by, Ordering::Relaxed);
-                        progress.gave_back(local);
-                        less(&progress.bytes_done, got.max(at));
-                        less(&progress.bytes_skipped, at);
-                        Progress::add(&progress.bytes_total, s);
-                        less(&progress.bytes_total, size);
+                        l.target.progress.gave_back(local);
                         parts.push(Part {
                             target: l.index,
                             local,

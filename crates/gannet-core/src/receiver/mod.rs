@@ -13,7 +13,9 @@ mod sink;
 mod tune;
 mod write;
 
-pub use commit::{FileOutcome, JobReport, Source, recover, run_job, transfer_file};
+pub use commit::{
+    FileOutcome, JobReport, Source, discard_unfinished, recover, run_job, transfer_file,
+};
 pub use net::{
     Activity, Amount, ConflictDetail, FinishedFile, MetaOptions, OnConnected, OnEnded, OnFinished,
     Progress, ReceiveConfig, ReceiveReport, Remote, Target, TargetOptions, receive, receive_all,

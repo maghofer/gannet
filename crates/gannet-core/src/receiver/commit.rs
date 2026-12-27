@@ -127,12 +127,37 @@ fn restart<J: Journal, F: DestFs>(
 /// size or time at the destination is not what the copy left. [`as_copied`]
 /// tells for each; it can take long, so it is left to the caller.
 pub fn recover<J: Journal, F: DestFs>(journal: &mut J, fs: &mut F) -> Result<HashSet<FileId>> {
+    recover_while(journal, fs, &|| true)
+}
+
+/// [`recover`], ending with [`Error::Cancelled`] as soon as `go_on` says no:
+/// many files on a share take long to look up. The next run does the rest.
+pub(crate) fn recover_while<J: Journal, F: DestFs>(
+    journal: &mut J,
+    fs: &mut F,
+    go_on: &dyn Fn() -> bool,
+) -> Result<HashSet<FileId>> {
+    // Whether a file is what the journal expects. One not read to its end
+    // tells nothing.
+    let good = |fs: &mut F, path: &str, rec: &FileRecord| -> Result<bool> {
+        let Some(expected) = rec.expected else {
+            return Ok(false);
+        };
+        let found = fs.hash_file_while(path, go_on);
+        if !go_on() {
+            return Err(Error::Cancelled);
+        }
+        Ok(found? == (rec.entry.size, expected))
+    };
     let mut in_doubt = HashSet::new();
     // Committed files gone from the destination, fetched again: recorded
     // together at the end (a destination emptied since the last run would
     // otherwise cost one journal sync per file).
     let mut refetch = Vec::new();
     for rec in journal.records()? {
+        if !go_on() {
+            return Err(Error::Cancelled);
+        }
         let entry = &rec.entry;
         let partial = entry.partial_path();
         match rec.state {
@@ -158,11 +183,7 @@ pub fn recover<J: Journal, F: DestFs>(journal: &mut J, fs: &mut F) -> Result<Has
             FileState::Written => {
                 // Data was synced before `Written` was recorded, but verify the
                 // bytes on disk rather than trusting it.
-                let ok = fs.exists(&partial)?
-                    && rec.expected.is_some()
-                    && fs.hash_file(&partial)?
-                        == (entry.size, rec.expected.unwrap_or(Digest([0; 16])));
-                if ok {
+                if fs.exists(&partial)? && good(fs, &partial, &rec)? {
                     journal.set_state(entry.id, FileState::Verified, rec.expected)?;
                     commit(journal, fs, entry)?;
                 } else {
@@ -180,13 +201,8 @@ pub fn recover<J: Journal, F: DestFs>(journal: &mut J, fs: &mut F) -> Result<Has
                 // The data is on disk, but a file system may lose its size
                 // or name in a crash (writes made durable without a flush
                 // of the file): check the bytes before naming them.
-                let good = |fs: &mut F, path: &str| -> Result<bool> {
-                    Ok(rec.expected.is_some()
-                        && fs.hash_file(path)?
-                            == (entry.size, rec.expected.unwrap_or(Digest([0; 16]))))
-                };
                 if fs.exists(&partial)? {
-                    if good(fs, &partial)? {
+                    if good(fs, &partial, &rec)? {
                         // Rename did not happen (or was lost): redo it.
                         fs.rename(&partial, entry.final_path())?;
                         finish_commit(journal, fs, entry)?;
@@ -194,7 +210,7 @@ pub fn recover<J: Journal, F: DestFs>(journal: &mut J, fs: &mut F) -> Result<Has
                         restart(journal, fs, entry)?;
                     }
                 } else if fs.exists(entry.final_path())? {
-                    if good(fs, entry.final_path())? {
+                    if good(fs, entry.final_path(), &rec)? {
                         // Renamed; directory sync or metadata may be missing.
                         finish_commit(journal, fs, entry)?;
                     } else {
@@ -224,18 +240,52 @@ pub fn recover<J: Journal, F: DestFs>(journal: &mut J, fs: &mut F) -> Result<Has
     Ok(in_doubt)
 }
 
+/// Delete the `.partial` files that an ended run kept so that a later one can
+/// continue them, and have that start them over. Only those: what is recorded
+/// as begun by this job, never another file, and not what `in_use` says that
+/// another copy to the same folder is writing now. Returns how many there were and
+/// the bytes of them that would not have been copied again.
+pub fn discard_unfinished<J: Journal, F: DestFs>(
+    journal: &mut J,
+    fs: &mut F,
+    in_use: &dyn Fn(&str) -> bool,
+) -> Result<(u64, u64)> {
+    let (mut files, mut bytes) = (0, 0);
+    for rec in journal.records()? {
+        if rec.state != FileState::Pending || rec.resume_at == 0 {
+            continue;
+        }
+        let partial = rec.entry.partial_path();
+        if !in_use(&rec.entry.rel_path) && fs.exists(&partial)? {
+            fs.remove(&partial)?;
+            files += 1;
+        }
+        bytes += rec.resume_at;
+        // A crash before this is settled by the next `recover`.
+        journal.set_checkpoint(rec.entry.id, 0)?;
+    }
+    Ok((files, bytes))
+}
+
 /// Whether the `Committed` file `rec` still has the bytes that were copied. A
 /// time that differs doesn't say so by itself: some disks and shares don't
 /// keep times, and programs touch files without changing them.
-pub(crate) fn as_copied<F: DestFs>(fs: &mut F, rec: &FileRecord) -> Result<bool> {
+pub(crate) fn as_copied<F: DestFs>(
+    fs: &mut F,
+    rec: &FileRecord,
+    go_on: &dyn Fn() -> bool,
+) -> Result<bool> {
     let path = rec.entry.final_path();
     let size = rec.entry.size;
     let found = match fs.stat(path) {
         // Another size: no need to read it.
         Ok(there) if there.is_none_or(|(len, _)| len != size) => return Ok(false),
-        Ok(_) => fs.hash_file(path),
+        Ok(_) => fs.hash_file_while(path, go_on),
         Err(e) => Err(e),
     };
+    if !go_on() {
+        return Err(Error::Cancelled);
+    }
     match found {
         Ok((len, hash)) => Ok(len == size && Some(hash) == rec.expected),
         Err(e) if is_gone(&e) => Err(e.into()),
@@ -262,7 +312,7 @@ pub fn run_job<J: Journal, F: DestFs, S: Source>(
         .map(|r| r.entry.id)
         .collect();
     for id in recover(journal, fs)? {
-        if !as_copied(fs, &journal.get(id)?)? {
+        if !as_copied(fs, &journal.get(id)?, &|| true)? {
             journal.set_state(id, FileState::Pending, None)?;
         }
     }

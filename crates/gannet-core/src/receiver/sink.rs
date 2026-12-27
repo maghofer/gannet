@@ -19,19 +19,21 @@ pub trait PartialSink: Sync {
     fn create(&self, rel: &str, size: u64) -> io::Result<Box<dyn PartialWriter>>;
     /// Reopen the file at `rel` to continue writing at `at` (a multiple of
     /// [`ALIGN`]), feeding the bytes before it to `hasher`. `read` hears
-    /// how many of those were read so far, now and then.
+    /// how many of those were read so far, now and then, and says whether to
+    /// go on; if not, that is an error.
     fn resume(
         &self,
         rel: &str,
         size: u64,
         at: u64,
         hasher: &mut Hasher,
-        read: &mut dyn FnMut(u64),
+        read: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<Box<dyn PartialWriter>>;
     /// Read the finished file at `rel` back from the disk (bypassing the
     /// cache where the platform allows) and return its length and hash.
-    /// `read` hears how many bytes were read so far, now and then.
-    fn read_back(&self, rel: &str, read: &mut dyn FnMut(u64)) -> io::Result<(u64, Digest)>;
+    /// `read` hears how many bytes were read so far, now and then, and says
+    /// whether to go on; if not, that is an error.
+    fn read_back(&self, rel: &str, read: &mut dyn FnMut(u64) -> bool) -> io::Result<(u64, Digest)>;
     /// Make every file finished since the last call durable; `last` is
     /// one of them. Only needed when [`PartialWriter::finish`] leaves that
     /// to the group: the default does nothing.
@@ -245,7 +247,7 @@ impl PartialSink for DirectSink {
         size: u64,
         at: u64,
         hasher: &mut Hasher,
-        hashed: &mut dyn FnMut(u64),
+        hashed: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<Box<dyn PartialWriter>> {
         use std::io::Read;
         if !at.is_multiple_of(ALIGN as u64) || at > size {
@@ -266,7 +268,9 @@ impl PartialSink for DirectSink {
             }
             hasher.update(&buf[..n]);
             read += n as u64;
-            hashed(read);
+            if !hashed(read) {
+                return Err(stopped());
+            }
         }
         if read != at {
             return Err(io::Error::new(
@@ -316,17 +320,21 @@ impl PartialSink for DirectSink {
         std::fs::metadata(&self.root).map(drop)
     }
 
-    fn read_back(&self, rel: &str, read: &mut dyn FnMut(u64)) -> io::Result<(u64, Digest)> {
+    fn read_back(&self, rel: &str, read: &mut dyn FnMut(u64) -> bool) -> io::Result<(u64, Digest)> {
         let mut h = Hasher::default();
         let mut so_far = 0u64;
         let len = read_from_disk(&join_rel(&self.root, rel), self.block, |block| {
             h.update(block);
             so_far += block.len() as u64;
-            read(so_far);
-            Ok(())
+            if read(so_far) { Ok(()) } else { Err(stopped()) }
         })?;
         Ok((len, h.finish()))
     }
+}
+
+/// Whoever wanted the bytes no longer does.
+fn stopped() -> io::Error {
+    io::Error::other("stopped")
 }
 
 struct DirectWriter {
@@ -586,7 +594,7 @@ mod tests {
         drop(w);
         let mut h = Hasher::default();
         let mut w = sink
-            .resume("f.partial", data.len() as u64, at, &mut h, &mut |_| ())
+            .resume("f.partial", data.len() as u64, at, &mut h, &mut |_| true)
             .unwrap();
         w.write(&data[at as usize..]).unwrap();
         assert_eq!(w.finish().unwrap(), data.len() as u64);
@@ -623,7 +631,7 @@ mod tests {
         drop(w);
         let mut h = Hasher::default();
         let mut w = sink
-            .resume("f.partial", data.len() as u64, at, &mut h, &mut |_| ())
+            .resume("f.partial", data.len() as u64, at, &mut h, &mut |_| true)
             .unwrap();
         w.write(&data[at as usize..]).unwrap();
         h.update(&data[at as usize..]);
@@ -633,7 +641,11 @@ mod tests {
         assert!(got == data);
         let mut seen = Vec::new();
         assert_eq!(
-            sink.read_back("f.partial", &mut |n| seen.push(n)).unwrap(),
+            sink.read_back("f.partial", &mut |n| {
+                seen.push(n);
+                true
+            })
+            .unwrap(),
             (data.len() as u64, Hasher::digest(&data))
         );
         assert!(seen.len() > 1 && seen.is_sorted(), "{seen:?}");
@@ -641,12 +653,12 @@ mod tests {
         // Unaligned points and missing bytes are refused.
         let mut h = Hasher::default();
         assert!(
-            sink.resume("f.partial", 50_000, 100, &mut h, &mut |_| ())
+            sink.resume("f.partial", 50_000, 100, &mut h, &mut |_| true)
                 .is_err()
         );
         std::fs::write(join_rel(tmp.path(), "short.partial"), [0u8; 4096]).unwrap();
         assert!(
-            sink.resume("short.partial", 50_000, 8192, &mut h, &mut |_| ())
+            sink.resume("short.partial", 50_000, 8192, &mut h, &mut |_| true)
                 .is_err()
         );
     }

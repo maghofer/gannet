@@ -34,6 +34,16 @@ pub trait DestFs {
     fn stat(&mut self, path: &str) -> io::Result<Option<(u64, UnixNanos)>>;
     /// Read the file back and return its length and hash.
     fn hash_file(&mut self, path: &str) -> io::Result<(u64, Digest)>;
+    /// The same, but give up with an error as soon as `go_on` says no: a
+    /// large file takes long. The default reads all of it.
+    fn hash_file_while(
+        &mut self,
+        path: &str,
+        go_on: &dyn Fn() -> bool,
+    ) -> io::Result<(u64, Digest)> {
+        let _ = go_on;
+        self.hash_file(path)
+    }
     /// Apply the modification time and whatever `meta` carries (creation
     /// time, attributes) to a committed file. Must work again on a file it
     /// already ran on (made read-only, say), because crash recovery repeats
@@ -311,12 +321,23 @@ impl DestFs for StdFs {
     }
 
     fn hash_file(&mut self, path: &str) -> io::Result<(u64, Digest)> {
+        self.hash_file_while(path, &|| true)
+    }
+
+    fn hash_file_while(
+        &mut self,
+        path: &str,
+        go_on: &dyn Fn() -> bool,
+    ) -> io::Result<(u64, Digest)> {
         use std::io::Read;
         let mut f = std::fs::File::open(self.path(path))?;
         let mut h = crate::hash::Hasher::default();
         let mut buf = vec![0u8; 1 << 20];
         let mut len = 0u64;
         loop {
+            if !go_on() {
+                return Err(io::Error::other("stopped"));
+            }
             let n = f.read(&mut buf)?;
             if n == 0 {
                 return Ok((len, h.finish()));

@@ -23,6 +23,10 @@ use crate::{Error, destfs};
 /// Blocks queued between a stream and each of its writers.
 const WRITE_QUEUE: usize = 8;
 
+/// Bytes written at once: a cancel is noticed, and the bytes are counted, after
+/// each such piece of a block.
+const WRITE_PIECE: usize = 4 << 20;
+
 /// Flushing may take this many times as long as other steps: it writes out
 /// what a disk or server has cached.
 const FLUSH_FACTOR: u32 = 10;
@@ -418,7 +422,10 @@ impl OpenFile {
         let writer = if at > 0 {
             target
                 .sink
-                .resume(&partial, size, at, &mut hasher, &mut |_| target.touch())
+                .resume(&partial, size, at, &mut hasher, &mut |_| {
+                    target.touch();
+                    target.live()
+                })
                 .map_err(|e| ("cannot continue partial", e))?
         } else {
             target
@@ -478,6 +485,7 @@ impl OpenFile {
             let mut read = |n| {
                 target.touch();
                 target.progress.read_back(file.entry.id, n);
+                target.live()
             };
             target
                 .sink
@@ -485,6 +493,10 @@ impl OpenFile {
                 .map(|(_, d)| d)
                 .map_err(|e| e.to_string())
         });
+        if matches!(on_disk, Some(Err(_))) && !target.live() {
+            // Given up halfway, which says nothing about the file.
+            return Err(("not read back", io::Error::other("stopped")));
+        }
         Ok(Written {
             file,
             expected,
@@ -504,11 +516,15 @@ pub(super) fn write_loop(target: &Shared<'_>, lane: &Lane, keep: &mpsc::Sender<K
     let tell = |k: Kept| {
         let _ = keep.send(k);
     };
-    let fail = |file: FileWork, (what, e): Trouble| {
+    let fail = |file: FileWork, written: u64, (what, e): Trouble| {
         lane.failed(file.entry.id);
-        tell(if target.cannot_go_on(what, &e) {
+        tell(if !target.live() || target.cannot_go_on(what, &e) {
             // Not this file's fault: it stays to be copied.
-            Kept::Back { file, to: None }
+            Kept::Back {
+                file,
+                written,
+                to: None,
+            }
         } else {
             Kept::Refused {
                 file,
@@ -517,30 +533,53 @@ pub(super) fn write_loop(target: &Shared<'_>, lane: &Lane, keep: &mpsc::Sender<K
             }
         });
     };
+    let give_back = |open: Option<OpenFile>, to: Option<Arc<Returning>>| {
+        if let Some(open) = open {
+            let (file, written) = (open.file, open.written);
+            drop(open.writer);
+            tell(Kept::Back { file, written, to });
+        }
+    };
     let mut cur: Option<OpenFile> = None;
     while let Some(cmd) = lane.pop() {
         let _at_work = target.at_work();
         match cmd {
             WriteCmd::Open(file) => match OpenFile::open(target, &file) {
                 Ok(open) => cur = Some(open),
-                Err(trouble) => fail(file, trouble),
+                Err(trouble) => {
+                    let there = file.resume_at;
+                    fail(file, there, trouble);
+                }
             },
             WriteCmd::Data(block, from) => {
-                let Some(open) = &mut cur else {
-                    continue;
-                };
-                match open.write(target, &block.buf[from..]) {
-                    Ok(None) => {}
-                    Ok(Some(offset)) => tell(Kept::Checkpoint {
-                        file: open.file.entry.id,
-                        offset,
-                    }),
-                    Err(trouble) => {
-                        if let Some(OpenFile { file, writer, .. }) = cur.take() {
-                            drop(writer);
-                            fail(file, trouble);
+                for piece in block.buf[from..].chunks(WRITE_PIECE) {
+                    let Some(open) = &mut cur else {
+                        break;
+                    };
+                    // Nobody waits for it once the target leaves, and only
+                    // what is durable already is kept.
+                    if !target.live() {
+                        give_back(cur.take(), None);
+                        break;
+                    }
+                    let before = open.written;
+                    match open.write(target, piece) {
+                        Ok(point) => {
+                            let id = open.file.entry.id;
+                            target.progress.received(id, open.written);
+                            Progress::add(&target.progress.bytes_done, piece.len() as u64);
+                            if let Some(offset) = point {
+                                tell(Kept::Checkpoint { file: id, offset });
+                            }
+                        }
+                        Err(trouble) => {
+                            if let Some(OpenFile { file, writer, .. }) = cur.take() {
+                                drop(writer);
+                                fail(file, before, trouble);
+                            }
                         }
                     }
+                    target.touch();
                 }
             }
             WriteCmd::End(expected) => {
@@ -548,7 +587,7 @@ pub(super) fn write_loop(target: &Shared<'_>, lane: &Lane, keep: &mpsc::Sender<K
                     continue;
                 };
                 let file = open.file.clone();
-                let (id, size) = (file.entry.id, file.entry.size);
+                let (id, size, there) = (file.entry.id, file.entry.size, open.written);
                 let read_back = target.ckpt.read_back;
                 if read_back {
                     target
@@ -564,7 +603,7 @@ pub(super) fn write_loop(target: &Shared<'_>, lane: &Lane, keep: &mpsc::Sender<K
                 }
                 match done {
                     Ok(written) => tell(Kept::Written(written)),
-                    Err(trouble) => fail(file, trouble),
+                    Err(trouble) => fail(file, there, trouble),
                 }
             }
             WriteCmd::Refuse(reason, flag) => {
@@ -574,25 +613,24 @@ pub(super) fn write_loop(target: &Shared<'_>, lane: &Lane, keep: &mpsc::Sender<K
                 }
             }
             WriteCmd::Relist(entry) => {
-                if let Some(OpenFile { file, writer, .. }) = cur.take() {
-                    drop(writer);
+                if let Some(open) = cur.take() {
+                    let (file, written) = (open.file, open.written);
+                    drop(open.writer);
+                    // What was there or arrived of it no longer counts.
+                    let progress = &target.progress;
+                    Progress::take(&progress.bytes_done, written);
+                    Progress::take(&progress.bytes_skipped, file.resume_at);
+                    Progress::add(&progress.bytes_total, entry.size);
+                    Progress::take(&progress.bytes_total, file.entry.size);
                     tell(Kept::Relisted(ManifestEntry {
                         id: file.entry.id,
                         ..entry
                     }));
                 }
             }
-            WriteCmd::GiveBack(to) => {
-                if let Some(OpenFile { file, writer, .. }) = cur.take() {
-                    drop(writer);
-                    tell(Kept::Back { file, to });
-                }
-            }
+            WriteCmd::GiveBack(to) => give_back(cur.take(), to),
         }
     }
     // The target left halfway through a file.
-    if let Some(OpenFile { file, writer, .. }) = cur {
-        drop(writer);
-        tell(Kept::Back { file, to: None });
-    }
+    give_back(cur, None);
 }

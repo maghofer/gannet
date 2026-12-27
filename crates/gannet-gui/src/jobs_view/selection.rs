@@ -73,6 +73,14 @@ fn is_unfinished(card: &Card) -> bool {
     !card.ended && (is_active(status) || matches!(status, Paused | Interrupted))
 }
 
+/// Whether stopping the row deletes the files it did not finish.
+fn drops_unfinished(card: &Card) -> bool {
+    if !card.targets.is_empty() {
+        return card.targets.iter().any(drops_unfinished);
+    }
+    card.job.is_some() && !card.is_check() && pane::can_cancel(card)
+}
+
 /// Whether the row can be taken out of the list.
 pub(super) fn can_delete(card: &Card) -> bool {
     card.row.status == RowStatus::Draft || !keys_of(card).is_empty()
@@ -205,14 +213,16 @@ impl JobsView {
             (n, all) if n == all => "They aren't finished: they are stopped".to_owned(),
             (n, _) => format!("{n} of them aren't finished: they are stopped"),
         };
+        let files = match cards.iter().any(|c| drops_unfinished(c)) {
+            true => "Files already copied stay where they are, unfinished ones are deleted.",
+            false => "Files already copied stay where they are.",
+        };
         let view = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (view, ids) = (view.clone(), ids.clone());
             alert
                 .title(title.clone())
-                .description(format!(
-                    "{which}. Files already copied stay where they are."
-                ))
+                .description(format!("{which}. {files}"))
                 .ok_text("Stop and delete")
                 .cancel_text("Keep")
                 .show_cancel(true)

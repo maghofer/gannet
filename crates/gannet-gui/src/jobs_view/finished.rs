@@ -131,7 +131,9 @@ impl Finishes {
         for id in self.local.difference(&active) {
             // Gone from the list (resumed as a new job, or deleted here):
             // not an end.
+            // Neither is a stop by the user, who knows.
             if let Some(job) = snapshot.jobs.get(id)
+                && !was_stopped(job)
                 && !removed.contains(&selection::job_key(job))
             {
                 self.local_ended.push(job.clone());
@@ -142,6 +144,16 @@ impl Finishes {
             return None;
         }
         let ended = with_other_targets(std::mem::take(&mut self.local_ended), snapshot);
+        // One with a paused target goes on later, and is told of then.
+        let ended: Vec<JobStatus> = crate::model::by_copy(&ended)
+            .into_iter()
+            .filter(|targets| status_of_copy(targets) != RowStatus::Paused)
+            .flatten()
+            .cloned()
+            .collect();
+        if ended.is_empty() {
+            return None;
+        }
         let (title, text, ok) = finished_text(&ended);
         Some(Notice {
             about: "here".into(),
@@ -495,6 +507,14 @@ fn with_other_targets(mut ended: Vec<JobStatus>, snapshot: &Snapshot) -> Vec<Job
     ended
 }
 
+/// Whether the user stopped `job`, for good or for now.
+fn was_stopped(job: &JobStatus) -> bool {
+    matches!(
+        RowStatus::of(job, false),
+        RowStatus::Paused | RowStatus::Cancelled
+    )
+}
+
 /// How a copy to all of `targets` ended.
 fn status_of_copy(targets: &[&JobStatus]) -> RowStatus {
     let statuses: Vec<RowStatus> = (targets.iter())
@@ -803,6 +823,54 @@ mod tests {
         let mut s = reached(vec![job(6, JobState::Done)]);
         s.session = 2;
         assert_eq!(look(&mut f, &s), None);
+    }
+
+    #[test]
+    fn a_copy_here_that_was_paused_or_cancelled_is_no_news() {
+        for state in [JobState::Paused, JobState::Cancelled] {
+            let mut f = Finishes::default();
+            let mut s = reached(vec![here(1, JobState::Running)]);
+            assert_eq!(look(&mut f, &s), None);
+            s.apply_list(vec![here(1, state)]);
+            assert_eq!(look(&mut f, &s), None, "{state:?}");
+            // One that ended meanwhile is, by itself.
+            s.apply_list(vec![here(2, JobState::Running), here(3, JobState::Running)]);
+            assert_eq!(look(&mut f, &s), None);
+            s.apply_list(vec![here(2, JobState::Done), here(3, JobState::Running)]);
+            assert_eq!(look(&mut f, &s), None);
+            s.apply_list(vec![here(2, JobState::Done), here(3, state)]);
+            let (title, text, ok) = look(&mut f, &s).unwrap();
+            assert_eq!((title.as_str(), ok), ("Copies finished", true));
+            assert!(text.starts_with("1 copy done"), "{text}");
+        }
+        // One target of two is paused: the copy goes on later, and is told of
+        // once it ended.
+        let target = |id, state| {
+            let mut j = here(id, state);
+            j.request.as_mut().unwrap().group = "g".into();
+            j
+        };
+        let mut f = Finishes::default();
+        let mut s = reached(vec![
+            target(1, JobState::Running),
+            target(2, JobState::Running),
+        ]);
+        assert_eq!(look(&mut f, &s), None);
+        s.apply_list(vec![
+            target(1, JobState::Done),
+            target(2, JobState::Running),
+        ]);
+        assert_eq!(look(&mut f, &s), None);
+        s.apply_list(vec![target(1, JobState::Done), target(2, JobState::Paused)]);
+        assert_eq!(look(&mut f, &s), None);
+        s.apply_list(vec![
+            target(1, JobState::Done),
+            target(3, JobState::Running),
+        ]);
+        assert_eq!(look(&mut f, &s), None);
+        s.apply_list(vec![target(1, JobState::Done), target(3, JobState::Done)]);
+        let (_, text, ok) = look(&mut f, &s).unwrap();
+        assert!(ok && text.starts_with("1 copy to 2 targets done"), "{text}");
     }
 
     #[test]
