@@ -1,0 +1,112 @@
+# Temporary: turns "Start when I log in" on in the real app on GitHub's Mac,
+# starts the agent as launchd does, and installs the file for a Mac without a
+# screen as its instructions say. Goes before this is merged.
+name: Mac try
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/build-dmg.sh --version try --out dist
+      - run: cargo build --locked -p gannet-gui --features driver
+      - name: Try
+        run: |
+          cat > try.sh <<'SH'
+          set -u
+          sw_vers; mkdir -p shots; bad=0
+          say() { echo; echo "== $*"; }
+          ok() { if eval "$2"; then echo "ok: $1"; else echo "BAD: $1"; bad=1; fi; }
+          wait_for() { for _ in $(seq 40); do eval "$1" && return 0; sleep 0.5; done; return 1; }
+          file=~/Library/LaunchAgents/io.github.maghofer.gannet.agent.plist
+          label=io.github.maghofer.gannet.agent
+          daemon=io.github.maghofer.gannet.daemon
+          agent() { pgrep -x gannet-agent >/dev/null; }
+          mnt="$(mktemp -d)"
+          hdiutil attach dist/*.dmg -mountpoint "$mnt" -nobrowse -quiet
+          cp -R "$mnt/gannet.app" /Applications/; hdiutil detach "$mnt" -quiet
+          app=/Applications/gannet.app/Contents/MacOS
+          cp target/debug/gannet-gui "$app/gannet-gui"
+          PATH="$PATH:$app"
+          # What to do in the window, one step per line; takes no more than a minute.
+          drive() { (sleep 8; while read -r l; do echo "$l"; sleep 2; done; sleep 1) | GPUI_KIT_DRIVER=stdin perl -e 'alarm 60; exec @ARGV' "${gui:-$app/gannet-gui}" 2>&1 | cut -c1-300; }
+
+          say "switch on"
+          printf 'click id:settings\nclick id:settings-agent-logon\nscreenshot shots/on.png\nquit\n' | drive
+          ok "the file is there" '[ -f "$file" ]'
+          cat "$file"; plutil -lint "$file"
+          ok "the window's agent runs on" agent
+          pkill -INT -x gannet-agent; wait_for '! agent'
+
+          say "login"
+          launchctl bootstrap "gui/$(id -u)" "$file"; echo "bootstrap: $?"
+          ok "the agent answers" 'wait_for "gannet info >/dev/null 2>&1"'
+          gannet info; ps -axo pid,ppid,user,command | grep '[g]annet-agent'
+          launchctl print "gui/$(id -u)/$label" | grep -E 'state|runs|program|spawn type|exit|bundle' 
+          echo "-- LAN from the login agent:"; gw="$(route -n get default | awk '/gateway/{print $2}')"; echo "gateway $gw"
+          perl -e 'alarm 30; exec @ARGV' gannet copy --from "$gw:7700" --src x/y --dest /tmp/z 2>&1 | tail -4
+
+          say "logout in the middle of a copy"
+          mkfile 6g /tmp/big.bin; (gannet copy /tmp/big.bin --dest /tmp/out1 >/tmp/copy.log 2>&1 &) ; sleep 1
+          launchctl bootout "gui/$(id -u)/$label"; echo "bootout: $?"
+          ok "the agent ended" 'wait_for "! agent"'
+          tail -5 ~/Library/Logs/gannet-agent.log
+          launchctl bootstrap "gui/$(id -u)" "$file"
+          ok "the copy went on" 'wait_for "[ -f /tmp/out1/big.bin ]"'
+          tail -4 ~/Library/Logs/gannet-agent.log
+
+          say "quit in Settings, then switch off"
+          printf 'click id:settings\nclick id:settings-quit\nscreenshot shots/quit.png\n' | drive
+          sleep 12
+          ok "it stays ended" '! agent'
+          printf 'click id:settings\nscreenshot shots/still-on.png\nclick id:settings-agent-logon\nscreenshot shots/off.png\nquit\n' | drive
+          ok "the file is gone" '[ ! -e "$file" ]'
+          launchctl bootout "gui/$(id -u)/$label" 2>/dev/null; pkill -INT -x gannet-agent; wait_for '! agent'
+
+          say "from the disk image"
+          mkdir -p img; cp -R /Applications/gannet.app img/; hdiutil create -volname gannet -srcfolder img -format UDZO img.dmg -quiet
+          hdiutil attach img.dmg -nobrowse -quiet
+          printf 'click id:settings\nclick id:settings-agent-logon\nscreenshot shots/image.png\nquit\n' | gui=/Volumes/gannet/gannet.app/Contents/MacOS/gannet-gui drive
+          ok "refused" '[ ! -e "$file" ]'
+          pkill -INT -x gannet-agent; wait_for '! agent'; hdiutil detach /Volumes/gannet -quiet
+
+          say "without a screen"
+          rm -rf /Applications/gannet.app; hash -r; mkdir tgz; cp target/release/gannet-agent target/release/gannet contrib/$daemon.plist tgz/; cd tgz
+          # As in the file.
+          sudo mkdir -p /usr/local/bin
+          sudo install -m 755 gannet-agent gannet /usr/local/bin/
+          sed "s/YOUR_USER/$(id -un)/" io.github.maghofer.gannet.daemon.plist > /tmp/gannet.plist
+          sudo install -m 644 -o root -g wheel /tmp/gannet.plist \
+            /Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist
+          sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist
+          cd ..
+          ok "the agent answers without options" 'wait_for "gannet info >/dev/null 2>&1"'
+          gannet info; ps -axo pid,ppid,user,command | grep '[g]annet-agent'; tail -5 /Library/Logs/gannet-agent.log; ls -l /Library/Logs/gannet-agent.log
+          sudo ps -E -p "$(pgrep -x gannet-agent)" -o command | tr ' ' '\n' | grep -E '^(HOME|USER|TMPDIR|PATH)='
+          echo "-- LAN from the daemon:"; perl -e 'alarm 30; exec @ARGV' gannet copy --from "$gw:7700" --src x/y --dest /tmp/z 2>&1 | tail -4
+          gannet nearby
+          printf 'listen = "0.0.0.0:7700"\n' >> ~/.local/state/gannet/settings.toml
+          sudo launchctl kickstart -k system/$daemon; sleep 3
+          ok "it listens" 'nc -z 127.0.0.1 7700'
+          pkill -KILL -x gannet-agent; sleep 1
+          ok "started again after a crash" 'for _ in $(seq 30); do agent && break; sleep 1; done; agent'
+          sleep 2; pkill -INT -x gannet-agent; sleep 14
+          ok "not after it was asked to stop" '! agent'
+          sudo launchctl bootout system/io.github.maghofer.gannet.daemon
+          sudo rm /Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist
+          exit $bad
+          SH
+          bash try.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: shots
