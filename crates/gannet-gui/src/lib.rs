@@ -11,6 +11,7 @@
 
 pub mod agent_link;
 pub mod agent_update;
+pub mod app_menu;
 pub mod args;
 pub mod autostart;
 pub mod check_dialog;

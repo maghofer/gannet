@@ -15,8 +15,8 @@ use gannet_gui::one_window::{Ask, First};
 use gannet_gui::prefs::{self, DEFAULT_SIZE, MIN_SIZE, Prefs};
 use gannet_gui::updates::{self, Updater};
 use gpui_kit::{
-    AppContext as _, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions, px, size,
+    AppContext as _, Bounds, QuitMode, TaskExt as _, TitlebarOptions, WindowBounds,
+    WindowDecorations, WindowOptions, px, size,
 };
 
 fn main() {
@@ -84,6 +84,9 @@ fn main() {
         // The whole icon catalog (the pin, clocks and the like are not in the
         // default bundle).
         .with_assets(gpui_kit::assets::AllAssets)
+        // On a Mac the program would stay in the Dock without a window, and
+        // nothing there would open one again.
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             // Before any window: Windows shows notifications under this name.
             cx.set_app_identity("gannet.gui", "gannet");
@@ -138,6 +141,8 @@ fn main() {
                             view.show_what_comes(asks, window, cx);
                         }
                     }
+                    #[cfg(target_os = "macos")]
+                    gannet_gui::app_menu::set_up(cx);
                     view
                 })
             })
