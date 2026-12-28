@@ -54,6 +54,38 @@ pub fn set_at_logon(on: bool) -> std::io::Result<()> {
     crate::launch_agent::turn_on(&home, &agent)
 }
 
+/// Whether the agent starts when this user logs in.
+#[cfg(target_os = "linux")]
+pub fn at_logon() -> bool {
+    crate::login_unit::LoginUnit::of_this_user().is_ok_and(|login| login.is_on())
+}
+
+/// Start it at each login from now on, or no longer. One that runs goes on.
+#[cfg(target_os = "linux")]
+pub fn set_at_logon(on: bool) -> std::io::Result<()> {
+    use crate::login_unit::{LoginUnit, systemd_runs, tell_systemd};
+    let login = LoginUnit::of_this_user()?;
+    let systemd = systemd_runs();
+    if on {
+        // An AppImage's agent runs from a copy outside of it.
+        let agent = match crate::agent_update::AppImageAgent::of_this_window() {
+            Some(agent) => agent.outside()?,
+            None => bundled_agent().ok_or_else(|| {
+                std::io::Error::other("there is no gannet-agent beside this program")
+            })?,
+        };
+        let state_home = std::env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty());
+        login.turn_on(&agent, state_home.as_deref().map(Path::new), systemd)?;
+        if systemd {
+            tell_systemd();
+        }
+        return Ok(());
+    }
+    // systemd isn't told: it would forget how to stop an agent that runs, and
+    // end it the hard way at logout.
+    login.turn_off()
+}
+
 /// How long to wait for a started agent to answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 
