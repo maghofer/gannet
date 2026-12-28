@@ -758,7 +758,6 @@ impl SettingsPanel {
         // Windows starts and stops a service.
         let service = self.info.as_ref().map(|i| i.service.as_str());
         let service = service.filter(|s| !s.is_empty());
-        #[cfg(any(windows, target_os = "macos"))]
         let at_logon = service.is_none().then(|| {
             Checkbox::new("settings-agent-logon")
                 .label(if cfg!(windows) {
@@ -773,8 +772,6 @@ impl SettingsPanel {
                     cx.notify();
                 }))
         });
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let at_logon = None::<Checkbox>;
         let awake = self.keep_awake.map(|on| {
             Checkbox::new("settings-keep-awake")
                 .label("Keep this PC awake while files are copied")

@@ -365,9 +365,11 @@ save everything; a refused value shows its reason under its field, and a
 change that needs a restart says so, with the `gannet-agent service stop` /
 `start` commands when the agent is a service.
 
-**Settings** also says what the background agent does by itself. On Windows and on a Mac, a
-switch starts it when you log in. On Windows it is the same as the box in Setup, and an
-update leaves it as it is; for the Mac, see [macOS](#macos). **Quit gannet** stops the agent and closes the window, and asks first if that
+**Settings** also says what the background agent does by itself. A switch starts it
+when you log in. On Windows it is the same as the box in Setup, and an update leaves it as
+it is; there is more on it for [Linux](#linux) and [macOS](#macos).
+
+**Quit gannet** stops the agent and closes the window, and asks first if that
 interrupts something. Copies to this PC go on when gannet starts again. An agent that runs
 as a Windows service is started and stopped by Windows instead. On a Mac the button is
 called **Quit and stop the agent**: **Quit gannet** in the menu bar (Cmd+Q) and closing
@@ -580,6 +582,18 @@ gannet-agent service start
   keeps the state folder.
 
 ### Linux
+
+**A PC you log in to:** switch on **Start when I log in** in Settings, under **Background
+agent**. It is off at first and needs no administrator's password.
+
+- The switch adds a systemd unit of your own, `~/.config/systemd/user/gannet-agent.service`,
+  and turning it off deletes that file. Turn it off before you delete gannet: the agent of
+  an AppImage is a copy in `~/.local/share/gannet`, which would still start.
+- A unit of that name that you wrote yourself is only enabled and disabled, not changed.
+- Without systemd, it is an entry in `~/.config/autostart` instead. Desktops start what is
+  in there; a plain window manager may not.
+- `sudo loginctl enable-linger $USER` starts the agent with the PC, before you log in.
+- The log is in the journal: `journalctl --user -u gannet-agent`.
 
 **A PC without a screen:** these steps start the agent with the PC, before anyone logs in.
 No terminal has to stay open. The agent runs as your account, so copies belong to you, and
