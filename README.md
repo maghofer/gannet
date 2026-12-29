@@ -90,13 +90,13 @@ The `.tar.gz` has the same programs as separate files.
 > [!NOTE]
 > The Windows and macOS builds are not code-signed, so the system may warn you or refuse
 > to open them the first time. You can
-> [check a download yourself](docs/guide.md#settings-and-who-may-use-the-agent) with the
+> [check a download yourself](docs/guide/updating.md#is-the-download-genuine) with the
 > signed list of checksums on each release.
 
 **On a PC without a screen** (Linux, macOS), unpack the `.tar.gz` and run
 `./gannet-agent service install` in its folder. gannet then starts with the PC, and no
-terminal has to stay open. The guide has more on this for [Linux](docs/guide.md#linux),
-[macOS](docs/guide.md#macos) and [Windows](docs/guide.md#windows).
+terminal has to stay open. [Running gannet headless](docs/guide/headless.md) has the rest, also
+for Windows.
 
 **From source**, with the Rust toolchain that `rust-toolchain.toml` names and, on Linux,
 [these packages](docs/development.md#build-and-test):
@@ -113,7 +113,7 @@ for sending. These copies are encrypted, which needs gannet 0.9.0 or newer on bo
 
 A firewall must let TCP port 7700 through, and UDP port 5353 for the PCs to find each
 other. On Linux, the window tells you if firewalld or ufw may be in the way, and offers to
-open the ports. You can also [do it by hand](docs/guide.md#open-the-ports-by-hand).
+open the ports. You can also [do it by hand](docs/guide/troubleshooting.md#open-the-firewall).
 
 **Settings** in the window holds the rest. `gannet info` shows where the settings file is.
 
@@ -226,12 +226,12 @@ between them are encrypted, and that PC refuses any other connection. A PC with 
 0.8.0 or older therefore can't connect to it. When the two PCs trust each other, nobody on
 the way can read or change what is copied. Encryption costs processor time, but hardly any
 speed on common networks. Turn it off only on wired networks you fully trust. Copies are
-then unencrypted if the other PC has it off too ([details](docs/guide.md#encryption)).
+then unencrypted if the other PC has it off too ([details](docs/guide/encryption.md)).
 
 ## Documentation
 
-- The [guide](docs/guide.md) covers filters, existing files, sharing, trust, all settings
-  and running the agent as a service.
+- The [guide](docs/guide.md) has a short page for each task: copying, checksum lists, other
+  PCs, the command line, settings, gannet without a screen, and troubleshooting.
 - [Using gannet from scripts](docs/scripting.md) shows how to paste with gannet from a
   keyboard shortcut or a file manager's menu on Linux, and how to copy in a script.
 - The [development notes](docs/development.md) cover the crates, the build and the

@@ -31,7 +31,7 @@ gannet-gui --paste /mnt/archive/reels
 ### File managers on Windows
 
 Explorer and Arke have [a shortcut and an entry in the context
-menu](guide.md#paste-with-gannet). Other file managers often show the same entry, as it is
+menu](guide/paste.md). Other file managers often show the same entry, as it is
 in the menus they take over from Windows. In one that doesn't, or for a shortcut there, add
 a command of your own with its placeholder for the open folder. In Arke that is:
 
@@ -163,6 +163,6 @@ gannet copy /data/reel1 /data/notes.txt --dest /mnt/archive --on-conflict ask
 - The exit code is 0 only if everything was copied and verified and nothing waits for a
   decision.
 - `gannet copy --help` lists the rest, such as `--move`, `--verify`, several `--dest`, and
-  filters. The [guide](guide.md#copying-from-the-command-line) explains them.
+  filters. The [guide](guide/command-line.md#gannet-copy) explains them.
 
 In the AppImage, this command is `./gannet-….AppImage gannet copy …`.

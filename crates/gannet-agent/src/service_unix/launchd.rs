@@ -136,8 +136,8 @@ pub fn endpoint(_: &Account) -> Endpoint {
 pub fn after_install(_: &Account, _: &AgentInfo) {
     println!(
         "\nmacOS may keep gannet from disks, some folders and the network without saying so. If \
-         something doesn't work, see \"A Mac without a screen\" in the guide:\n\
-         https://github.com/maghofer/gannet/blob/main/docs/guide.md#macos"
+         something doesn't work, see \"Notes for macOS\" in the guide:\n\
+         https://github.com/maghofer/gannet/blob/main/docs/guide/headless.md#notes-for-macos"
     );
 }
 
