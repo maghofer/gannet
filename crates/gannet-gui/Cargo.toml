@@ -32,11 +32,19 @@ gannet-sys.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 # Pasting copied files with gannet.
 gannet-sys = { workspace = true, features = ["paste"] }
+# Whether the desktop can blur what is behind the window (as gpui uses it).
+wayland-client = "0.31"
 
 [target.'cfg(windows)'.dependencies]
 # "Copy with gannet…" in Explorer's context menu, and "Paste with gannet".
 gannet-sys = { workspace = true, features = ["context-menu", "paste"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_SystemInformation",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 # The app icon in the Windows executable.

@@ -2417,6 +2417,23 @@ async fn the_window_is_dark_in_the_accent_chosen(cx: &mut TestAppContext) {
     assert_ne!(button(cx), ice);
     click(cx, handle, "settings-accent-ice");
     assert_eq!(button(cx), ice);
+    // What lies behind the window changes at once too, and goes back.
+    let table =
+        |cx: &mut TestAppContext| cx.read(|cx| gpui_kit::component::Theme::global(cx).colors.table);
+    let solid = table(cx);
+    click(cx, handle, "settings-glass-color");
+    assert!(table(cx).is_transparent());
+    click(cx, handle, "settings-glass-frame-true");
+    assert_eq!(table(cx), solid);
+    click(cx, handle, "settings-glass-tint-20");
+    cx.read(|cx| {
+        assert_eq!(
+            gannet_gui::prefs::current(cx).glass.text(),
+            "color frame 20"
+        )
+    });
+    click(cx, handle, "settings-glass-solid");
+    assert_eq!(table(cx), solid);
     // The graph glides unless that is turned off.
     let glides =
         |cx: &mut TestAppContext| cx.read(|cx| !gannet_gui::prefs::current(cx).no_smooth_graph);
