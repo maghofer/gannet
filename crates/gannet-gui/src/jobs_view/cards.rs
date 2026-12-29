@@ -980,7 +980,7 @@ impl JobsView {
                 };
                 let detail = if target {
                     if r.trusted {
-                        "Trusted · usually takes it at once".to_owned()
+                        "Trusted · usually accepts automatically".to_owned()
                     } else {
                         "Its user is asked to accept".to_owned()
                     }
