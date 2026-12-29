@@ -25,7 +25,6 @@ use gpui_kit::component::{
     h_flex,
     resizable::{ResizableState, resizable_panel, v_resizable},
     status_bar::StatusBar,
-    tab::{Tab, TabBar},
     table::{DataTable, TableEvent, TableState},
     tooltip::Tooltip,
     v_flex,
@@ -51,7 +50,7 @@ use crate::new_copy::{self, NewCopyForm};
 use crate::prefs::{self, Prefs, WindowPlace};
 use crate::recent::{self, RecentPeers};
 use crate::remote_view::RemoteView;
-use crate::settings_view::{self, SettingsPanel};
+use crate::settings_view::SettingsPanel;
 use crate::updates::{Finder, Updater, Updates};
 
 /// How often the window looks for news from the agent link: at most about
@@ -143,13 +142,15 @@ fn shortcut_hint(command: &str, key: &str) -> String {
     format!("{command} ({modifier}{key})")
 }
 
-/// The window's two tabs.
+/// The window's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowTab {
     /// Copies on this PC.
     Local = 0,
     /// This PC on the network and the PCs nearby.
     Remote = 1,
+    /// The settings, behind their button at the title bar's end.
+    Settings = 2,
 }
 
 /// The key context of the window's content.
@@ -230,6 +231,8 @@ pub struct JobsView {
     updates: Entity<Updates>,
     remote: Entity<RemoteView>,
     tab: WindowTab,
+    /// Where Escape goes from Settings.
+    tab_before: WindowTab,
     connection: Connection,
     /// What the link could not do, from its snapshot.
     error: Option<String>,
@@ -396,14 +399,14 @@ impl JobsView {
             window,
             |this: &mut Self, _, event: &crate::remote_view::RemoteEvent, window, cx| match event {
                 crate::remote_view::RemoteEvent::CopyFrom(peer) => {
-                    this.tab = WindowTab::Local;
+                    this.set_tab(WindowTab::Local, cx);
                     this.new_draft(FormValues::default(), window, cx);
                     if let Some(id) = this.panel_draft {
                         this.copy_from_device(id, peer, window, cx);
                     }
                 }
                 crate::remote_view::RemoteEvent::SendTo(target) => {
-                    this.tab = WindowTab::Local;
+                    this.set_tab(WindowTab::Local, cx);
                     let values = FormValues {
                         local: true,
                         send_to: Some(target.clone()),
@@ -412,7 +415,7 @@ impl JobsView {
                     this.new_draft(values, window, cx);
                 }
                 crate::remote_view::RemoteEvent::OpenSettings => {
-                    settings_view::open_network(&this.settings, window, cx);
+                    this.open_network_settings(window, cx);
                 }
             },
         );
@@ -531,6 +534,7 @@ impl JobsView {
             updates,
             remote,
             tab: WindowTab::Local,
+            tab_before: WindowTab::Local,
             connection: Connection::Connecting,
             error: None,
             problem: None,
@@ -909,7 +913,7 @@ impl JobsView {
         let this = cx.weak_entity();
         let started = move |id, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
-                this.tab = WindowTab::Local;
+                this.set_tab(WindowTab::Local, cx);
                 if !this.filter.keeps(RowStatus::Running) {
                     this.filter = JobFilter::All;
                 }
@@ -1066,7 +1070,7 @@ impl JobsView {
             .unwrap_or_default()
             .apply(&mut values);
         let id = self.drafts.add(values);
-        self.tab = WindowTab::Local;
+        self.set_tab(WindowTab::Local, cx);
         // It is no use to set it up out of sight.
         if !self.filter.keeps(RowStatus::Draft) {
             self.filter = JobFilter::All;
@@ -1283,6 +1287,60 @@ impl JobsView {
         self.tab
     }
 
+    fn set_tab(&mut self, tab: WindowTab, cx: &mut Context<'_, Self>) {
+        if self.tab == tab {
+            return;
+        }
+        if self.tab == WindowTab::Settings {
+            self.settings.update(cx, |s, _| s.leave());
+        } else {
+            self.tab_before = self.tab;
+        }
+        self.tab = tab;
+        cx.notify();
+    }
+
+    /// Show a tab because the user asked for it: what it shows is read again.
+    fn go_to(&mut self, tab: WindowTab, window: &mut Window, cx: &mut Context<'_, Self>) {
+        match tab {
+            // Where received transfers go may have changed in Settings
+            // meanwhile.
+            WindowTab::Remote => self.remote.update(cx, |r, cx| r.load_settings(window, cx)),
+            WindowTab::Settings if self.tab != tab => {
+                self.settings.update(cx, |s, cx| s.enter(window, cx));
+            }
+            _ => {}
+        }
+        self.set_tab(tab, cx);
+        // The table had the focus and is gone: the shortcuts go on working.
+        self.focus.focus(window, cx);
+    }
+
+    /// Settings, at where this PC listens.
+    pub(crate) fn open_network_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.go_to(WindowTab::Settings, window, cx);
+        self.settings.update(cx, |s, cx| s.open_network(cx));
+    }
+
+    /// `run` for a key that is about the table: on the other tabs, where the
+    /// table is not seen, it is left to what has the focus.
+    fn in_transfers<A: 'static>(
+        cx: &Context<'_, Self>,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<'_, Self>) + 'static,
+    ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _: &A, window, cx| {
+            if this.tab == WindowTab::Local {
+                run(this, window, cx);
+            } else {
+                cx.propagate();
+            }
+        })
+    }
+
     /// The Remote tab's view.
     pub fn remote_view(&self) -> &Entity<RemoteView> {
         &self.remote
@@ -1350,6 +1408,10 @@ impl JobsView {
         self.note_old_agent(&snapshot);
         self.seen_revision = Some(snapshot.revision);
         self.connection = snapshot.connection.clone();
+        if self.connection != Connection::Connected {
+            // Not shown without the agent.
+            self.settings.update(cx, |s, _| s.leave());
+        }
         self.error = snapshot.error.clone();
         self.remote.update(cx, |r, cx| {
             r.update(&snapshot, cx);
@@ -1994,15 +2056,12 @@ impl JobsView {
         let folder = (card.and(self.shown_target()))
             .filter(|c| c.job.is_some())
             .map(|c| std::path::PathBuf::from(&c.row.dest));
-        let selected = JobFilter::ALL.iter().position(|f| *f == self.filter);
         h_flex()
             .id("toolbar")
             .flex_none()
             .gap_1p5()
             .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .py_1p5()
             .child(
                 Button::new("new-copy")
                     .small()
@@ -2062,21 +2121,22 @@ impl JobsView {
             )
             .child(div().flex_1())
             .when(self.has_jobs, |this| {
-                this.child(
-                    TabBar::new("job-filter")
-                        .segmented()
-                        .xsmall()
-                        .selected_index(selected.unwrap_or(0))
-                        .children(
-                            JobFilter::ALL
-                                .iter()
-                                .zip(self.filter_counts)
-                                .map(|(f, n)| Tab::new().label(format!("{} {n}", f.label()))),
+                this.child(crate::ui::segments(cx).id("job-filter").children(
+                    JobFilter::ALL.iter().zip(self.filter_counts).map(|(f, n)| {
+                        let filter = *f;
+                        crate::ui::segment(
+                            SharedString::from(format!("job-filter-{}", f.label())),
+                            format!("{} {n}", f.label()),
+                            filter == self.filter,
+                            cx,
                         )
-                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                            this.set_filter(JobFilter::ALL[*ix], window, cx);
-                        })),
-                )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.set_filter(filter, window, cx);
+                            },
+                        ))
+                    }),
+                ))
                 .child(
                     Button::new("clear-finished")
                         .small()
@@ -2163,8 +2223,7 @@ impl JobsView {
                     .gap_1p5()
                     .child(div().flex_none().size_2().rounded_full().bg(color))
                     .child(state)
-                    .child(div().text_color(theme.muted_foreground).child("\u{b7}"))
-                    .child(host)
+                    .child(div().text_color(theme.muted_foreground).child(host))
                     .tooltip(move |window, cx| Tooltip::new(info.clone()).build(window, cx)),
             )
             .when_some(self.summary.clone(), |this, summary| {
@@ -2191,22 +2250,9 @@ impl JobsView {
     }
 
     fn render_header(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let tab = |id: &'static str, label: String, tab: WindowTab| {
-            crate::ui::choice(id, label, self.tab == tab).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    if tab == WindowTab::Remote {
-                        // Where received transfers go may have changed in
-                        // Settings meanwhile.
-                        this.remote.update(cx, |r, cx| r.load_settings(window, cx));
-                    }
-                    this.tab = tab;
-                    // The table had the focus and is gone: the shortcuts go
-                    // on working.
-                    this.focus.focus(window, cx);
-                    cx.notify();
-                },
-            ))
+            crate::ui::choice(id, label, self.tab == tab)
+                .on_click(cx.listener(move |this, _, window, cx| this.go_to(tab, window, cx)))
         };
         // Something waits for you: say so from either tab.
         let count = |name: &str, n: usize| match n {
@@ -2242,25 +2288,18 @@ impl JobsView {
                     ))
                     .child(tab(
                         "tab-devices",
-                        count("Devices & Exports", self.remote.read(cx).waiting_count()),
+                        count("Devices", self.remote.read(cx).waiting_count()),
                         WindowTab::Remote,
                     )),
             ))
             .child(div().flex_1())
-            .child({
-                let panel = self.settings.clone();
-                undraggable(
-                    "settings-area",
-                    Button::new("settings")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Settings)
-                        .label("Settings")
-                        .tooltip(shortcut_hint("Settings", ","))
-                        .disabled(self.connection != Connection::Connected)
-                        .on_click(move |_, window, cx| settings_view::open(&panel, window, cx)),
-                )
-            })
+            .child(undraggable(
+                "settings-area",
+                tab("settings", "Settings".to_owned(), WindowTab::Settings)
+                    .icon(IconName::Settings)
+                    .tooltip(shortcut_hint("Settings", ","))
+                    .disabled(self.connection != Connection::Connected),
+            ))
             // Keep gannet above other windows while copies are watched.
             .when(crate::pin::SUPPORTED, |this| {
                 this.child(undraggable(
@@ -2284,10 +2323,7 @@ impl JobsView {
                         })),
                 ))
             });
-        gpui_kit::component::TitleBar::new()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(bar)
+        gpui_kit::component::TitleBar::new().child(bar)
     }
 
     /// Open the pane on the selected row (or the first), or close it.
@@ -2553,14 +2589,18 @@ impl Render for JobsView {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 if this.connection == Connection::Connected {
-                    settings_view::open(&this.settings, window, cx);
+                    this.go_to(WindowTab::Settings, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
+            .on_action(Self::in_transfers::<TogglePanel>(cx, |this, window, cx| {
                 this.toggle_panel(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseDetail, window, cx| {
-                if this.close_favorites(cx) {
+                if this.tab == WindowTab::Settings {
+                    this.go_to(this.tab_before, window, cx);
+                } else if this.tab != WindowTab::Local {
+                    cx.propagate();
+                } else if this.close_favorites(cx) {
                 } else if this.detail_open {
                     this.close_detail(window, cx);
                 } else if this.selected_id.take().is_some() {
@@ -2570,21 +2610,31 @@ impl Render for JobsView {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
-                this.select_step(-1, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+            .on_action(Self::in_transfers::<SelectPrevious>(
+                cx,
+                |this, window, cx| {
+                    this.select_step(-1, window, cx);
+                },
+            ))
+            .on_action(Self::in_transfers::<SelectNext>(cx, |this, window, cx| {
                 this.select_step(1, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &PreviousTarget, _, cx| this.step_target(-1, cx)))
-            .on_action(cx.listener(|this, _: &NextTarget, _, cx| this.step_target(1, cx)))
-            .on_action(cx.listener(|this, _: &DeleteSelected, window, cx| {
-                this.delete_selected(window, cx);
+            .on_action(Self::in_transfers::<PreviousTarget>(cx, |this, _, cx| {
+                this.step_target(-1, cx)
             }))
-            .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+            .on_action(Self::in_transfers::<NextTarget>(cx, |this, _, cx| {
+                this.step_target(1, cx)
+            }))
+            .on_action(Self::in_transfers::<DeleteSelected>(
+                cx,
+                |this, window, cx| {
+                    this.delete_selected(window, cx);
+                },
+            ))
+            .on_action(Self::in_transfers::<SelectAll>(cx, |this, window, cx| {
                 this.select_all(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &PastePath, window, cx| {
+            .on_action(Self::in_transfers::<PastePath>(cx, |this, window, cx| {
                 // A path copied from Explorer or Finder: a target of the
                 // draft in hand.
                 let text = cx
@@ -2600,7 +2650,7 @@ impl Render for JobsView {
                     this.add_targets(id, &[path], window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &StartDraft, window, cx| {
+            .on_action(Self::in_transfers::<StartDraft>(cx, |this, window, cx| {
                 // Which of them would be a guess.
                 if this.several_selected() {
                     return;
@@ -2612,11 +2662,14 @@ impl Render for JobsView {
                     this.start_draft(id, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
-                if let Some(id) = this.selected_id {
-                    this.open_detail(id, window, cx);
-                }
-            }))
+            .on_action(Self::in_transfers::<OpenSelected>(
+                cx,
+                |this, window, cx| {
+                    if let Some(id) = this.selected_id {
+                        this.open_detail(id, window, cx);
+                    }
+                },
+            ))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -2658,14 +2711,15 @@ impl Render for JobsView {
                             ))
                         })
                         .map(|this| {
-                            // The Remote tab needs the agent; without it the
-                            // body says why, on either tab.
-                            if self.tab == WindowTab::Remote
-                                && self.connection == Connection::Connected
-                            {
-                                this.child(self.remote.clone())
-                            } else {
-                                this.child(self.render_body(window, cx))
+                            // The other tabs need the agent; without it the
+                            // body says why, on each.
+                            let connected = self.connection == Connection::Connected;
+                            match self.tab {
+                                WindowTab::Remote if connected => this.child(self.remote.clone()),
+                                WindowTab::Settings if connected => {
+                                    this.child(self.settings.clone())
+                                }
+                                _ => this.child(self.render_body(window, cx)),
                             }
                         })
                         .when(

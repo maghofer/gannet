@@ -18,8 +18,8 @@ use gannet_update::{Installed, Installer, Progress, Release, Source, Version};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-    h_flex, v_flex,
+    h_flex,
+    switch::Switch,
 };
 use gpui_kit::{
     AnyElement, App, AsyncApp, Context, Hsla, InteractiveElement as _, IntoElement,
@@ -37,6 +37,9 @@ pub type Finder = Arc<dyn Fn() -> Result<Release, String> + Send + Sync>;
 
 /// What updates this gannet, or why it is up to the user (a sentence).
 pub type Updater = Result<Arc<dyn Installer>, &'static str>;
+
+/// The switch in Settings.
+const LOOK: &str = "Look for new versions";
 
 /// How often to look for a new version while the window stays open.
 const LOOK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -355,7 +358,7 @@ impl Updates {
         Some(news)
     }
 
-    /// The Updates part of Settings.
+    /// The updates in Settings.
     pub fn render_settings(&self, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let prefs = prefs::current(cx);
@@ -380,53 +383,54 @@ impl Updates {
             let text = format!("This is gannet {WINDOW_VERSION}.");
             plain(text, theme.muted_foreground)
         };
-        v_flex()
+        let state = div()
+            .id("settings-update-state")
+            .test_support()
+            .aria_label(news.text.clone())
+            .text_color(news.color)
+            .child(news.text);
+        let buttons = h_flex()
             .gap_2()
-            .child(
-                Checkbox::new("settings-check-updates")
-                    .label("Look for new versions")
-                    .tooltip(
-                        "Asks github.com at every start and once a day, and sends nothing else",
-                    )
-                    .checked(!prefs.no_update_check)
-                    .on_click(cx.listener(|_, on: &bool, _, cx| {
-                        prefs::update(cx, |p| p.no_update_check = !on);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("settings-update-state")
-                    .test_support()
-                    .aria_label(news.text.clone())
-                    .text_sm()
-                    .text_color(news.color)
-                    .child(news.text),
-            )
-            .when_some(news.help, |this, help| {
+            .children(news.buttons)
+            .when(self.update.is_none(), |this| {
                 this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(help),
+                    Button::new("settings-check-now")
+                        .small()
+                        .label("Check now")
+                        .disabled(self.looking || self.finder.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.look(true, cx))),
                 )
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .children(news.buttons)
-                    .when(self.update.is_none(), |this| {
-                        this.child(
-                            Button::new("settings-check-now")
-                                .small()
-                                .outline()
-                                .label("Check now")
-                                .disabled(self.looking || self.finder.is_none())
-                                .on_click(cx.listener(|this, _, _, cx| this.look(true, cx))),
-                        )
-                    }),
-            )
-            .into_any_element()
+            });
+        let looks = Switch::new("settings-check-updates")
+            .accessibility_label(LOOK)
+            .checked(!prefs.no_update_check)
+            .on_click(cx.listener(|_, on: &bool, _, cx| {
+                prefs::update(cx, |p| p.no_update_check = !on);
+                cx.notify();
+            }));
+        let line = match news.help {
+            Some(help) => crate::ui::setting(state, help, buttons, cx),
+            None => h_flex()
+                .px_3()
+                .py_2()
+                .gap_4()
+                .child(state.flex_1().min_w_0())
+                .child(buttons),
+        };
+        crate::ui::setting_list(
+            [
+                line.into_any_element(),
+                crate::ui::setting(
+                    LOOK,
+                    "Asks github.com at every start and once a day, and sends nothing else.",
+                    looks,
+                    cx,
+                )
+                .into_any_element(),
+            ],
+            cx,
+        )
+        .into_any_element()
     }
 
     /// What the line below the title bar says, if it is there, and what its

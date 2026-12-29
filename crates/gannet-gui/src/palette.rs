@@ -190,7 +190,7 @@ pub fn semantic(cx: &App) -> Semantic {
         failed: rgb(0xe06c6c).into(),
         done: rgb(0x5cb87a).into(),
         reading_back: rgb(0x2e6b44).into(),
-        track: rgb(0x1a1b1d).into(),
+        track: rgb(0x18191b).into(),
         idle: rgb(0x4b4d52).into(),
     }
 }

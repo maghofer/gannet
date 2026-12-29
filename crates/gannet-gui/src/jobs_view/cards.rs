@@ -9,15 +9,12 @@ use gannet_api::v1::{CopyEnd, DropState, JobStatus, Outbound, SentDrop};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
-    radio::Radio,
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     PathBuilder, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _,
-    px,
+    Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 
 use super::JobsView;
@@ -636,12 +633,7 @@ impl JobsView {
                     |_, _, _| (),
                     move |bounds, (), window, _| {
                         if let Some(path) = arrow(bounds) {
-                            let fade = linear_gradient(
-                                90.,
-                                linear_color_stop(color.opacity(0.12), 0.),
-                                linear_color_stop(color, 0.75),
-                            );
-                            window.paint_path(path, fade);
+                            window.paint_path(path, color);
                         }
                     },
                 )
@@ -708,9 +700,7 @@ impl JobsView {
             .flex_none()
             .gap_1p5()
             .px_2()
-            .py_1()
-            .border_t_1()
-            .border_color(theme.border)
+            .pb_1p5()
             .child(div().flex_1())
             .when_some(missing, |this, why| {
                 this.child(
@@ -807,26 +797,35 @@ impl JobsView {
                     .child(if target { "To" } else { "From" }),
             )
             .child(
-                crate::ui::choice(
-                    SharedString::from(format!("{key}-here-{id}")),
-                    "This PC",
-                    !device,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_tile_mode(id, target, false, window, cx);
-                })),
-            )
-            .child(
-                crate::ui::choice(
-                    SharedString::from(format!("{key}-device-{id}")),
-                    "Device",
-                    device,
-                )
-                .disabled(device_blocked.is_some() && !device)
-                .when_some(device_blocked.filter(|_| !device), |b, why| b.tooltip(why))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_tile_mode(id, target, true, window, cx);
-                })),
+                crate::ui::segments(cx)
+                    .child(
+                        crate::ui::segment(
+                            SharedString::from(format!("{key}-here-{id}")),
+                            "This PC",
+                            !device,
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.set_tile_mode(id, target, false, window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        crate::ui::segment(
+                            SharedString::from(format!("{key}-device-{id}")),
+                            "Device",
+                            device,
+                            cx,
+                        )
+                        .disabled(device_blocked.is_some() && !device)
+                        .when_some(device_blocked.filter(|_| !device), |b, why| b.tooltip(why))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.set_tile_mode(id, target, true, window, cx);
+                            },
+                        )),
+                    ),
             )
             .child(div().flex_1())
     }
@@ -1766,7 +1765,7 @@ impl JobsView {
                     .label("Network settings…")
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        crate::settings_view::open_network(&this.settings, window, cx);
+                        this.open_network_settings(window, cx);
                     }))
                     .into_any_element(),
             )
@@ -2066,60 +2065,88 @@ impl JobsView {
         }
         let line = |label: &'static str| {
             h_flex()
-                .min_h(px(24.))
-                .gap_x_4()
-                .gap_y_1()
-                .flex_wrap()
-                .child(div().flex_none().w(px(84.)).text_color(dim).child(label))
+                .gap_2()
+                .child(div().flex_none().w(px(88.)).text_color(dim).child(label))
         };
-        let local = values.local;
+        let note = |text: &'static str| div().flex_1().min_w_0().truncate().text_xs().child(text);
         let moving = values.move_sources;
+        let to_move = match values.dests().len() {
+            0 | 1 => "Each original is deleted once its copy is verified.",
+            _ => "The originals are deleted once every target has a verified copy.",
+        };
         let kind = line("Files")
             .child(
-                Radio::new(SharedString::from(format!("opt-copy-{id}")))
-                    .label("Copy")
-                    .checked(!moving)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| {
-                        this.edit_draft(id, window, cx, |d| d.set_move(false));
-                    })),
+                crate::ui::segments(cx)
+                    .child(
+                        crate::ui::segment(
+                            SharedString::from(format!("opt-copy-{id}")),
+                            "Copy",
+                            !moving,
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.edit_draft(id, window, cx, |d| d.set_move(false));
+                            },
+                        )),
+                    )
+                    .child(
+                        crate::ui::segment(
+                            SharedString::from(format!("opt-move-{id}")),
+                            "Move",
+                            moving,
+                            cx,
+                        )
+                        .disabled(!values.local)
+                        .tooltip(if values.local {
+                            to_move
+                        } else {
+                            "Move works for files on this PC"
+                        })
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                // Moving deletes originals: read every copy back first.
+                                this.edit_draft(id, window, cx, |d| d.set_move(true));
+                            },
+                        )),
+                    ),
             )
             .child(
-                Radio::new(SharedString::from(format!("opt-move-{id}")))
-                    .label("Move")
-                    .checked(moving)
-                    .disabled(!local)
-                    .tooltip(if local {
-                        match values.dests().len() {
-                            0 | 1 => "Delete each original once its copy is verified",
-                            _ => "Delete the originals once every target has a verified copy",
-                        }
-                    } else {
-                        "Move works for files on this PC"
-                    })
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| {
-                        // Moving deletes originals: read every copy back first.
-                        this.edit_draft(id, window, cx, |d| d.set_move(true));
-                    })),
+                note(if moving {
+                    to_move
+                } else {
+                    "The originals stay where they are."
+                })
+                .text_color(dim),
             );
         let policy = values.on_conflict;
-        let policies = line("If files exist").children(crate::copy_form::POLICIES.into_iter().map(
-            |(p, t)| {
-                let radio = Radio::new(SharedString::from(format!("opt-policy-{}-{id}", p.name())))
-                    .label(t)
-                    .checked(p == policy)
-                    .tooltip(crate::copy_form::policy_help(p))
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| {
-                        this.edit_draft(id, window, cx, move |d| d.on_conflict = p);
-                    }));
-                // It replaces what is there: said in color once chosen.
-                let replaces = p == gannet_api::copy::ConflictPolicy::Overwrite && p == policy;
-                div()
-                    .when(replaces, |this| {
-                        this.text_color(crate::palette::semantic(cx).failed)
-                    })
-                    .child(radio)
-            },
-        ));
+        // It replaces what is there: said in color once chosen.
+        let replaces = policy == gannet_api::copy::ConflictPolicy::Overwrite;
+        let policies =
+            line("If files exist")
+                .child(crate::ui::segments(cx).children(
+                    crate::copy_form::POLICIES.into_iter().map(|(p, t)| {
+                        crate::ui::segment(
+                            SharedString::from(format!("opt-policy-{}-{id}", p.name())),
+                            t,
+                            p == policy,
+                            cx,
+                        )
+                        .tooltip(crate::copy_form::policy_help(p))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.edit_draft(id, window, cx, move |d| d.on_conflict = p);
+                            },
+                        ))
+                    }),
+                ))
+                .child(
+                    note(crate::copy_form::policy_help(policy)).text_color(if replaces {
+                        crate::palette::semantic(cx).failed
+                    } else {
+                        dim
+                    }),
+                );
         let hash_matters = !matches!(
             policy,
             gannet_api::copy::ConflictPolicy::Overwrite | gannet_api::copy::ConflictPolicy::Skip
@@ -2141,55 +2168,74 @@ impl JobsView {
                 this.edit_draft(id, window, cx, move |d| set(d, on));
             }))
         };
-        let checks = line("Options")
-            .child(check(
-                "verify",
-                "Read back",
-                values.verify,
-                true,
-                |d, on| {
-                    d.verify = on;
-                },
-            ))
-            .child(check(
-                "hash",
-                "Compare by contents",
-                values.compare_hash,
-                hash_matters,
-                |d, on| d.compare_hash = on,
-            ))
-            .child(check(
-                "created",
-                "Keep created time",
-                values.keep_created,
-                true,
-                |d, on| d.keep_created = on,
-            ))
-            .child(check(
-                "attributes",
-                "Keep attributes",
-                values.keep_attributes,
-                true,
-                |d, on| d.keep_attributes = on,
-            ))
-            .child(check(
-                "resume",
-                "Auto-resume",
-                !values.no_auto_resume,
-                true,
-                |d, on| d.no_auto_resume = !on,
-            ))
-            .child(check(
-                "checksums",
-                "Save checksums when done",
-                values.save_checksums,
-                true,
-                |d, on| d.save_checksums = on,
-            ));
+        // Two rows, one below the other: what is checked, and what is kept.
+        let pair = |above, below| v_flex().flex_none().gap_2().child(above).child(below);
+        let checks = h_flex()
+            .items_start()
+            .gap_2()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(88.))
+                    // As high as a checkbox's line, for one baseline.
+                    .line_height(gpui_kit::relative(1.25))
+                    .text_color(dim)
+                    .child("Options"),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_8()
+                    .child(pair(
+                        check("verify", "Read back", values.verify, true, |d, on| {
+                            d.verify = on;
+                        }),
+                        check(
+                            "created",
+                            "Keep created time",
+                            values.keep_created,
+                            true,
+                            |d, on| d.keep_created = on,
+                        ),
+                    ))
+                    .child(pair(
+                        check(
+                            "hash",
+                            "Compare by contents",
+                            values.compare_hash,
+                            hash_matters,
+                            |d, on| d.compare_hash = on,
+                        ),
+                        check(
+                            "attributes",
+                            "Keep attributes",
+                            values.keep_attributes,
+                            true,
+                            |d, on| d.keep_attributes = on,
+                        ),
+                    ))
+                    .child(pair(
+                        check(
+                            "checksums",
+                            "Save checksums",
+                            values.save_checksums,
+                            true,
+                            |d, on| d.save_checksums = on,
+                        ),
+                        check(
+                            "resume",
+                            "Auto-resume",
+                            !values.no_auto_resume,
+                            true,
+                            |d, on| d.no_auto_resume = !on,
+                        ),
+                    )),
+            );
         v_flex()
+            .gap_1p5()
             .child(kind)
             .child(policies)
-            .child(checks)
+            .child(checks.pt_1())
             .into_any_element()
     }
 
@@ -2667,17 +2713,17 @@ fn capitalized(s: &str) -> String {
 }
 
 /// The height of a row in a From or To box.
-const TILE_ROW: gpui_kit::Pixels = px(24.);
+const TILE_ROW: gpui_kit::Pixels = px(28.);
 
 /// The width of a character there, on the generous side.
 const TILE_CHAR: f32 = 7.4;
 
 /// The line above a From or To box.
-const TILE_HEAD: gpui_kit::Pixels = px(24.);
+const TILE_HEAD: gpui_kit::Pixels = px(28.);
 
 /// The least height of From and To, their lines above included; what is
 /// left in the pane is theirs too.
-const TILES_MIN: gpui_kit::Pixels = px(152.);
+const TILES_MIN: gpui_kit::Pixels = px(128.);
 
 /// The height of the arrow between them.
 const ARROW_HEIGHT: f32 = 36.;
@@ -2719,8 +2765,10 @@ fn tile_frame(
         .flex_1()
         .min_w_0()
         .min_h_0()
+        .rounded(cx.theme().radius_lg)
+        // Seen only while something is dragged over it, or for a device.
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(gpui_kit::transparent_black())
         .bg(crate::palette::semantic(cx).track)
 }
 
@@ -2739,10 +2787,10 @@ fn tile_list(id: (&'static str, u64)) -> gpui_kit::Stateful<gpui_kit::Div> {
 fn tile_foot(cx: &App) -> gpui_kit::Div {
     h_flex()
         .flex_none()
-        .min_h(px(32.))
+        .min_h(px(36.))
         .gap_2()
         .pl_2()
-        .pr_1()
+        .pr_1p5()
         .py_0p5()
         .border_t_1()
         .border_color(cx.theme().border)
