@@ -2410,6 +2410,7 @@ dependencies = [
  "gannet-api",
  "gannet-core",
  "gannet-sys",
+ "gannet-update",
  "mdns-sd",
  "prost",
  "rcgen",

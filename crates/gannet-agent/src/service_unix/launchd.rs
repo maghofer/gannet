@@ -76,6 +76,12 @@ pub fn install(me: &Account, settings: &dyn Fn() -> anyhow::Result<()>) -> anyho
     load(me)
 }
 
+/// Where `install` puts the agent, if it did.
+pub fn installed_agent(_: &Account) -> Option<PathBuf> {
+    installed().ok()?;
+    Some(Path::new(BIN).join("gannet-agent"))
+}
+
 /// Returns the command that deletes the programs.
 pub fn uninstall(me: &Account) -> anyhow::Result<String> {
     installed()?;

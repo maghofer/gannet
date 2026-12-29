@@ -74,6 +74,10 @@ the `AppId` in both `installer/windows/gannet.iss` and
 `crates/gannet-api/src/transport.rs`, and the context menu's `MenuClass` (also in
 `crates/gannet-gui/src/explorer_menu.rs`) and `MenuKey`.
 
+`gannet update` can be tried the same way: build `gannet` and `gannet-agent` with that
+address and key, install them with `gannet-agent service install`, and offer a `.tar.gz` with
+a higher version, named and packed as the release workflow does it.
+
 The file names and the `AppId` are what installed versions look for. If they
 change, those versions can no longer update themselves.
 

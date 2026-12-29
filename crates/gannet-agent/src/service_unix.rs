@@ -4,7 +4,8 @@
 //! `install` does all of it: it puts the programs where they stay, has
 //! systemd (Linux) or launchd (macOS) start the agent, makes the machine
 //! visible and starts it. Run again, also from a newer version, it replaces
-//! the programs and leaves the settings alone. It is meant for machines
+//! the programs and leaves the settings alone. `update` downloads the newest
+//! version and has it do just that. It is meant for machines
 //! without a screen; with one, the switch in Settings starts it at login.
 
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use gannet_api::v1::{AgentInfo, GetAgentInfoRequest, QuitRequest};
 mod launchd;
 #[cfg(not(target_os = "macos"))]
 mod systemd;
+mod update;
 
 #[cfg(target_os = "macos")]
 use launchd as system;
@@ -41,6 +43,13 @@ pub enum ServiceCmd {
     /// anyone logs in, runs as your account and is visible on the network.
     /// Settings that are there stay.
     Install(Options),
+    /// Download the newest gannet, check that it is signed with gannet's key,
+    /// and install it. Copies that run stop and go on by themselves.
+    Update {
+        /// Only say whether there is a newer version.
+        #[arg(long)]
+        check: bool,
+    },
     /// Stop the agent and no longer start it. The programs, the settings and
     /// what was received stay.
     Uninstall,
@@ -76,6 +85,7 @@ pub fn run(cmd: ServiceCmd) -> anyhow::Result<()> {
     }
     match cmd {
         ServiceCmd::Install(options) => install(&me, options),
+        ServiceCmd::Update { check } => update::update(&me, check),
         ServiceCmd::Uninstall => {
             let programs = system::uninstall(&me)?;
             println!(

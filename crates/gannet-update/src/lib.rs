@@ -5,7 +5,8 @@
 //! name, no identifier.
 //!
 //! [`installer`] says how this gannet can be updated, if it can do that
-//! itself. A downloaded file is used only if it has the SHA-256 sum that the
+//! itself. For a machine without a screen, `Release::programs` gets the new
+//! programs. A downloaded file is used only if it has the SHA-256 sum that the
 //! release lists for it, and the list is signed with gannet's key. That key
 //! is not on GitHub, so changing a release there is not enough to get
 //! another program installed.
@@ -21,6 +22,8 @@ mod release;
 #[cfg(windows)]
 mod setup;
 mod signature;
+#[cfg(unix)]
+mod tarball;
 #[cfg(test)]
 mod testing;
 mod version;

@@ -117,6 +117,16 @@ enum Cmd {
         /// The new folder. It is made if it is missing.
         path: Option<PathBuf>,
     },
+    /// Update gannet on a machine without a screen, where `gannet-agent
+    /// service install` installed it: download the newest version, check that
+    /// it is signed with gannet's key, and install it. Copies that run stop
+    /// and go on by themselves.
+    #[cfg(unix)]
+    Update {
+        /// Only say whether there is a newer version.
+        #[arg(long)]
+        check: bool,
+    },
     /// List a sender's exports, or a folder of one (the sender needs
     /// protocol 6).
     Ls {
@@ -1388,7 +1398,28 @@ async fn receive_folder(
     Ok(ExitCode::SUCCESS)
 }
 
+/// The agent's program does it, as it also installs itself. This one makes
+/// way for it.
+#[cfg(unix)]
+fn update(check: bool) -> anyhow::Result<ExitCode> {
+    use std::os::unix::process::CommandExt as _;
+    let agent = std::env::current_exe()?
+        .canonicalize()?
+        .with_file_name("gannet-agent");
+    let mut command = std::process::Command::new(&agent);
+    command.args(["service", "update"]);
+    if check {
+        command.arg("--check");
+    }
+    // Returns only if that fails.
+    Err(command.exec()).with_context(|| format!("run {}", agent.display()))
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    #[cfg(unix)]
+    if let Cmd::Update { check } = cli.cmd {
+        return update(check);
+    }
     let endpoint = cli.api.map_or_else(Endpoint::default_for_user, Endpoint);
     // These two also have an answer when no agent runs.
     #[cfg(windows)]
@@ -1418,6 +1449,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     };
 
     match cli.cmd {
+        #[cfg(unix)]
+        Cmd::Update { .. } => unreachable!("answered above"),
         #[cfg(windows)]
         Cmd::AgentBusy { .. } | Cmd::StopAgent { .. } => unreachable!("answered above"),
         Cmd::Copy { args, detach } => {

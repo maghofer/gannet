@@ -33,6 +33,10 @@ sha2 = "0.11"
 # Finding other agents on the LAN (DNS-SD over mDNS).
 mdns-sd = "0.23"
 
+[target.'cfg(unix)'.dependencies]
+# `gannet-agent service update`.
+gannet-update.workspace = true
+
 [dev-dependencies]
 tempfile = "3"
 

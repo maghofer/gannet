@@ -56,6 +56,13 @@ pub fn install(me: &Account, settings: &dyn Fn() -> anyhow::Result<()>) -> anyho
     start(me)
 }
 
+/// Where `install` puts the agent, if it did.
+pub fn installed_agent(me: &Account) -> Option<PathBuf> {
+    let unit = std::fs::read_to_string(unit_file(me)).ok()?;
+    unit.contains(MADE_HERE)
+        .then(|| bin(me).join("gannet-agent"))
+}
+
 /// Returns the command that deletes the programs.
 pub fn uninstall(me: &Account) -> anyhow::Result<String> {
     let file = unit_file(me);
