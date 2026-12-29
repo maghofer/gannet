@@ -3773,6 +3773,16 @@ impl Agent for AgentService {
             allowed_users.push(user.to_string());
         }
 
+        let receive_folder = Some(r.receive_folder.trim())
+            .filter(|f| !f.is_empty())
+            .map(PathBuf::from);
+        if let Some(folder) = &receive_folder
+            && lock(&self.inner.settings).receive_folder.as_ref() != Some(folder)
+        {
+            settings::check_receive_folder(folder)
+                .map_err(|e| Status::invalid_argument(e.to_string()))?;
+        }
+
         let previous_listen = lock(&self.inner.settings).listen.clone();
         let saved = {
             let mut current = lock(&self.inner.settings);
@@ -3788,8 +3798,7 @@ impl Agent for AgentService {
                 exports,
                 audiences,
                 allowed_users,
-                receive_folder: (!r.receive_folder.trim().is_empty())
-                    .then(|| PathBuf::from(r.receive_folder.trim())),
+                receive_folder,
                 ask_receive_folder: r.ask_receive_folder,
                 // Written down only once it was changed.
                 encrypt: match r.encrypt {

@@ -704,3 +704,29 @@ async fn this_pc_is_made_visible_and_invisible_without_a_restart() {
     );
     stop.send(()).unwrap();
 }
+
+#[tokio::test]
+async fn a_new_receive_folder_is_made_or_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = AgentService::builder(tmp.path().join("state"))
+        .settings(tmp.path().join(FILE_NAME), Settings::default())
+        .build();
+    let (mut c, _stop) = serve(svc, &endpoint(tmp.path(), "a")).await;
+    let folder = tmp.path().join("new/in");
+    let change = |folder: &Path| AgentSettings {
+        receive_folder: folder.display().to_string(),
+        ..Default::default()
+    };
+    c.update_settings(change(&folder)).await.unwrap();
+    assert!(folder.is_dir());
+
+    let file = tmp.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let refused = c.update_settings(change(&file)).await.unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument);
+    let now = c.get_settings(GetSettingsRequest {}).await.unwrap();
+    assert_eq!(
+        now.into_inner().receive_folder,
+        change(&folder).receive_folder
+    );
+}

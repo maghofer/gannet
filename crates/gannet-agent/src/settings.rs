@@ -266,6 +266,24 @@ pub fn resolve_exports(
         .collect()
 }
 
+/// Check a new receive folder: the agent can write there. Makes it if it is
+/// missing.
+pub fn check_receive_folder(folder: &Path) -> Result<(), SettingsError> {
+    let refuse = |why: String| {
+        let folder = folder.display();
+        SettingsError::Invalid(format!("the receive folder {folder} can't be used: {why}"))
+    };
+    if !folder.is_absolute() {
+        return Err(refuse("it must be a full path".into()));
+    }
+    // macOS lets a program see some folders that it may not write to.
+    let probe = folder.join(format!(".gannet-{}.tmp", std::process::id()));
+    std::fs::create_dir_all(folder)
+        .and_then(|()| std::fs::File::create_new(&probe))
+        .and_then(|_| std::fs::remove_file(&probe))
+        .map_err(|e| refuse(e.to_string()))
+}
+
 /// Check a listen address: `host:port` that resolves.
 pub fn check_listen(addr: &str) -> Result<(), SettingsError> {
     match addr.to_socket_addrs().map(|mut a| a.next()) {
@@ -381,6 +399,17 @@ mod tests {
         }
         let e = check_exports([("a".to_string(), dir.clone()), ("a".to_string(), dir)]);
         assert!(e.unwrap_err().to_string().contains("twice"));
+    }
+
+    #[test]
+    fn a_receive_folder_is_made_and_can_be_written_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("a/b");
+        check_receive_folder(&folder).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        std::fs::write(folder.join("file"), "").unwrap();
+        assert!(check_receive_folder(&folder.join("file")).is_err());
+        assert!(check_receive_folder(Path::new("a/b")).is_err());
     }
 
     #[test]

@@ -21,9 +21,10 @@ use gannet_api::v1::{
 };
 use gannet_api::v1::{
     AgentInfo, ConflictPolicy as ApiConflict, DeviceAddress, DeviceList, DeviceRef,
-    GetAgentInfoRequest, JobRef, JobRefs, JobState, JobStatus, ListDevicesRequest, ListJobsRequest,
-    ListPairingsRequest, ListTrustedRequest, PairTarget, Pairing, PairingAnswer, PairingList,
-    PairingState, PeerDir, PeerDirRequest, PeerRef, ResolveConflictsRequest, TrustedList,
+    GetAgentInfoRequest, GetSettingsRequest, JobRef, JobRefs, JobState, JobStatus,
+    ListDevicesRequest, ListJobsRequest, ListPairingsRequest, ListTrustedRequest, PairTarget,
+    Pairing, PairingAnswer, PairingList, PairingState, PeerDir, PeerDirRequest, PeerRef,
+    ResolveConflictsRequest, TrustedList,
 };
 use gannet_api::v1::{CheckFilesRequest, CheckResult, JobFile, JobFilesRequest};
 use gannet_api::v1::{
@@ -109,6 +110,12 @@ enum Cmd {
     Unsend {
         /// Its name, or the start of its token.
         what: String,
+    },
+    /// Show where accepted files go, or change it. A change applies at once,
+    /// to what is accepted from then on.
+    ReceiveFolder {
+        /// The new folder. It is made if it is missing.
+        path: Option<PathBuf>,
     },
     /// List a sender's exports, or a folder of one (the sender needs
     /// protocol 6).
@@ -1344,6 +1351,43 @@ fn format_devices(list: &DeviceList) -> String {
     out
 }
 
+async fn receive_folder(
+    client: &mut AgentClient<Channel>,
+    path: Option<PathBuf>,
+) -> anyhow::Result<ExitCode> {
+    let status = |s: gannet_api::tonic::Status| anyhow::anyhow!(gannet_api::status_text(&s));
+    let mut settings = client
+        .get_settings(GetSettingsRequest {})
+        .await
+        .map_err(status)?
+        .into_inner();
+    let Some(path) = path else {
+        if settings.receive_folder.is_empty() {
+            println!(
+                "Downloads/gannet in the home folder of the agent's account (not changed yet)"
+            );
+        } else {
+            println!("{}", settings.receive_folder);
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
+    let path = std::path::absolute(&path).with_context(|| path.display().to_string())?;
+    settings.receive_folder = path.display().to_string();
+    let ask = settings.ask_receive_folder;
+    let changed = client.update_settings(settings).await.map_err(status);
+    #[cfg(target_os = "macos")]
+    let changed = changed.context(
+        "macOS protects external disks, network shares, Desktop, Documents and Downloads. For \
+         those, add gannet-agent in System Settings, Privacy & Security, Full Disk Access",
+    );
+    changed?;
+    println!("accepted files go to {} from now on", path.display());
+    if ask {
+        println!("each `gannet accept` still needs --dest, as ask_receive_folder is on");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let endpoint = cli.api.map_or_else(Endpoint::default_for_user, Endpoint);
     // These two also have an answer when no agent runs.
@@ -1599,6 +1643,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             print!("{}", format_info(&i));
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::ReceiveFolder { path } => receive_folder(&mut client, path).await,
         Cmd::Ls { from, path } => {
             match path {
                 None => {

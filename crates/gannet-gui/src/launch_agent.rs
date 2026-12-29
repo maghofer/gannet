@@ -188,8 +188,7 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
-    /// The scripts that build the app and the file for a Mac without a user
-    /// use the same names.
+    /// The script that builds the app uses the same name.
     #[test]
     fn the_app_has_that_name() {
         let script = include_str!("../../../scripts/build-dmg.sh");
@@ -206,14 +205,5 @@ mod tests {
             .output()
             .unwrap();
         assert!(lint.status.success(), "{lint:?}");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_ready_made_daemon_is_valid() {
-        valid(&Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "../../contrib/{}.plist",
-            LABEL.replace("agent", "daemon")
-        )));
     }
 }

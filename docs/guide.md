@@ -482,9 +482,10 @@ The sending PC makes a *drop*, a one-time export only that PC may copy,
 for 24 hours, and the other PC gets an offer: `gannet offers` lists it with
 the sender, the number of files and the size, `gannet accept` copies it
 like any job (resumable, verified) and `gannet decline` says no. Accepted
-files go to the receive folder (`receive_folder` in settings.toml, or
-**Received files** in Devices & Exports; default `Downloads/gannet` in the agent
-account's home), in a folder named after the sending PC; with
+files go to the receive folder, in a folder named after the sending PC. It is
+`Downloads/gannet` in the agent account's home at first. **Received files** in Devices &
+Exports changes it, and so does `gannet receive-folder PATH`, at once; without a path, that
+shows it. In settings.toml it is `receive_folder`. With
 `ask_receive_folder = true` each accept needs `--dest`. `gannet offers`
 also shows what this PC sent and how it went; `gannet unsend NAME` takes
 it back. Drops in flight are kept in `drops.toml`, so a copy carries on
@@ -595,49 +596,33 @@ agent**. It is off at first and needs no administrator's password.
 - `sudo loginctl enable-linger $USER` starts the agent with the PC, before you log in.
 - The log is in the journal: `journalctl --user -u gannet-agent`.
 
-**A PC without a screen:** these steps start the agent with the PC, before anyone logs in.
-No terminal has to stay open. The agent runs as your account, so copies belong to you, and
-`gannet` works over SSH as usual. They need systemd, which most distributions use.
+**A PC without a screen:** download the `.tar.gz` with `curl -LO`, unpack it, and run this in
+the unpacked folder, without `sudo`:
 
-1. Download the `.tar.gz` with `curl -LO`, unpack it, and run this in the unpacked folder:
+```sh
+./gannet-agent service install
+```
 
-   ```sh
-   sudo install -m 755 gannet-agent gannet /usr/local/bin/
-   ```
-2. To let other PCs copy from this one and send to it, make its settings (this replaces
-   settings that are there). What you accept then goes to `gannet` in your home folder:
+gannet then runs, and starts with the PC, before anyone logs in. It runs as your account, so
+copies belong to you, and `gannet` works over SSH as usual. The command says under which name
+other PCs see this one, and which commands open the ports if firewalld or ufw is on. It needs
+systemd, which most distributions use.
 
-   ```sh
-   mkdir -p ~/gannet ~/.local/state/gannet
-   printf 'listen = "0.0.0.0:7700"\nreceive_folder = "%s/gannet"\n' "$HOME" > ~/.local/state/gannet/settings.toml
-   ```
-3. Add a systemd unit of your own, and start it:
-
-   ```sh
-   mkdir -p ~/.config/systemd/user
-   cat > ~/.config/systemd/user/gannet-agent.service <<'EOF'
-   [Unit]
-   Description=gannet agent
-
-   [Service]
-   ExecStart=/usr/local/bin/gannet-agent
-   Restart=on-failure
-   RestartSec=10
-   TimeoutStopSec=40
-
-   [Install]
-   WantedBy=default.target
-   EOF
-   systemctl --user enable --now gannet-agent
-   sudo loginctl enable-linger "$USER"
-   ```
-
-   The last line starts it with the PC instead of at your login.
-4. If the PC has a firewall, open the ports [by hand](#open-the-ports-by-hand).
-
-`gannet info` then shows that it runs. After a change to the settings file, restart it with
-`systemctl --user restart gannet-agent`; the log is `journalctl --user -u gannet-agent`. To
-remove it, run `systemctl --user disable --now gannet-agent` and delete the unit's file.
+- What you accept goes to `gannet` in your home folder. Use `--receive-folder PATH` for
+  another one, or change it later with `gannet receive-folder PATH`. `--listen 0.0.0.0:7711`
+  changes the port.
+- Settings that are there stay. A PC that was made invisible stays so.
+- To update gannet, unpack the new version and run the same command there. Copies that run
+  stop and go on by themselves.
+- `gannet-agent service status | stop | start | uninstall` do what they say. After a change to
+  the settings file, use `stop` and `start`. Uninstalling keeps the programs, the settings and
+  what was received.
+- The log is `journalctl --user -u gannet-agent`.
+- The programs go to `~/.local/bin` (for root, `/usr/local/bin`), and the systemd unit is
+  `~/.config/systemd/user/gannet-agent.service`. A unit of that name that you wrote is kept as
+  `gannet-agent.service.old`. The command also turns on lingering for your account
+  (`loginctl enable-linger`), which starts your units with the PC. On a system without polkit,
+  `sudo` asks for a password for that.
 
 **A server, with an account of its own for gannet:** `contrib/gannet-agent.service`, also in
 the `.tar.gz`, is a systemd unit for the whole system (instructions inside). It
@@ -697,34 +682,26 @@ on the disk image.
   Privacy & Security › Local Network.
 - The log is `~/Library/Logs/gannet-agent.log`.
 
-**A Mac without a screen:** `io.github.maghofer.gannet.daemon.plist`, in the `.tar.gz` for
-macOS, starts the agent with the Mac, before anyone logs in. No terminal has to stay open.
-The agent runs as your account, so copies belong to you, and `gannet` works in a terminal
-and over SSH as usual.
+**A Mac without a screen:** download the `.tar.gz` with `curl -LO`, unpack it, and run this
+in the unpacked folder, without `sudo` (it asks for the password itself):
 
-1. Download the `.tar.gz` with `curl -LO` and unpack it. macOS may block programs that were
-   downloaded with a browser, as gannet isn't signed.
-2. To let other PCs copy from this Mac and send to it, make its settings first (this
-   replaces settings that are there):
+```sh
+./gannet-agent service install
+```
 
-   ```sh
-   mkdir -p ~/gannet ~/.local/state/gannet
-   printf 'listen = "0.0.0.0:7700"\nreceive_folder = "%s/gannet"\n' "$HOME" > ~/.local/state/gannet/settings.toml
-   ```
+gannet then runs, and starts with the Mac, before anyone logs in. It runs as your account, so
+copies belong to you, and `gannet` works in a terminal and over SSH as usual. macOS may block
+programs that were downloaded with a browser, as gannet isn't signed.
 
-   What you accept then goes to `gannet` in your home folder. Normally it goes to Downloads,
-   which macOS protects.
-3. Run the commands in the file, in the unpacked folder. The commands to remove it are
-   there too.
+The options, updates and the other `service` commands are the same as
+[on Linux](#linux). Good to know:
 
-Good to know:
-
-- After a change to the settings file, restart the agent:
-  `sudo launchctl kickstart -k system/io.github.maghofer.gannet.daemon`.
+- The programs go to `/usr/local/bin`, and the file for launchd is
+  `/Library/LaunchDaemons/io.github.maghofer.gannet.daemon.plist`.
 - To copy from or to external disks, network shares, Desktop, Documents or Downloads, add
   `/usr/local/bin/gannet-agent` in System Settings › Privacy & Security › Full Disk
   Access. macOS can't ask you for this while nobody is logged in. It may be needed again
-  after an update.
+  after an update. That is also why accepted files don't go to Downloads here.
 - From macOS 15 on, macOS may keep the agent from the local network without asking, because
   it runs as your account. This Mac then can't find or reach other PCs, or fetch what they
   send. Apple describes
@@ -732,4 +709,5 @@ Good to know:
   that allows a network for all programs (macOS 15.5 or newer).
 - With FileVault on, the Mac waits for a password after it starts, and the agent with it.
 - The log is `~/Library/Logs/gannet-agent.log`.
-- Don't use this together with **Start when I log in**: only one agent can run per account.
+- Only one agent can run per account, so the command turns **Start when I log in** off. Leave
+  it off.

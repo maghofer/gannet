@@ -93,8 +93,9 @@ The `.tar.gz` has the same programs as separate files.
 > [check a download yourself](docs/guide.md#settings-and-who-may-use-the-agent) with the
 > signed list of checksums on each release.
 
-**On a PC without a screen**, gannet can start with the PC, and no terminal has to stay
-open. The guide has the steps for [Linux](docs/guide.md#linux),
+**On a PC without a screen** (Linux, macOS), unpack the `.tar.gz` and run
+`./gannet-agent service install` in its folder. gannet then starts with the PC, and no
+terminal has to stay open. The guide has more on this for [Linux](docs/guide.md#linux),
 [macOS](docs/guide.md#macos) and [Windows](docs/guide.md#windows).
 
 **From source**, with the Rust toolchain that `rust-toolchain.toml` names and, on Linux,

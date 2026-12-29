@@ -26,9 +26,8 @@ struct Cli {
 
 #[derive(Debug, clap::Subcommand)]
 enum Cmd {
-    /// Run as a Windows service: install, uninstall, start, stop, status.
-    /// (On Linux, use the systemd unit, on a Mac the launchd file; see
-    /// docs/guide.md.)
+    /// Start with the machine, before anyone logs in: install, uninstall,
+    /// start, stop, status.
     #[command(subcommand)]
     Service(service_cmd::ServiceCmd),
 }
@@ -67,7 +66,7 @@ struct Args {
 impl Args {
     /// These options as command-line arguments again (for the service's
     /// command line).
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg(windows)]
     fn to_argv(&self) -> Vec<std::ffi::OsString> {
         let mut v: Vec<std::ffi::OsString> = Vec::new();
         let mut push = |k: &str, val: std::ffi::OsString| {
@@ -134,7 +133,12 @@ fn parse_exports(list: &[String]) -> anyhow::Result<HashMap<String, PathBuf>> {
     Ok(out)
 }
 
+#[cfg(windows)]
 mod service_cmd;
+#[cfg(unix)]
+mod service_unix;
+#[cfg(unix)]
+use service_unix as service_cmd;
 
 /// Started from an AppImage's window, the agent runs from a copy outside,
 /// and must not keep the AppImage mounted for as long as it runs.
