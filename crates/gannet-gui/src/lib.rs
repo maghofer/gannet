@@ -5,8 +5,8 @@
 //! folders of this PC only where the user picks some ([`picker`]), and the
 //! one thing it asks the internet is whether there is a newer gannet
 //! ([`updates`]).
-// Denied, not forbidden: the pin (always on top) calls Windows directly,
-// in `pin.rs` alone.
+// Denied, not forbidden: the pin (always on top) and what lies behind the
+// window call Windows directly, in `pin.rs` and `glass.rs` alone.
 #![deny(unsafe_code)]
 
 pub mod agent_link;
@@ -24,6 +24,7 @@ pub mod favorites;
 pub mod files_dialog;
 pub mod files_tree;
 pub mod firewall;
+pub mod glass;
 pub mod job_detail;
 pub mod jobs_view;
 #[cfg(unix)]

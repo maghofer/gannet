@@ -127,8 +127,9 @@ pub fn segments(cx: &App) -> gpui_kit::Div {
         .bg(crate::palette::semantic(cx).track)
 }
 
-/// One of [`segments`]: the one that holds is raised, in gray, as the accent
-/// is for what is selected in lists and for the main buttons.
+/// One of [`segments`]: the one that holds is raised, in gray (with a little
+/// of the accent where something shows through the window), as the accent is
+/// for what is selected in lists and for the main buttons.
 pub fn segment(
     id: impl Into<gpui_kit::ElementId>,
     label: impl Into<SharedString>,

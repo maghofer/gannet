@@ -2503,6 +2503,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-stream",
+ "wayland-client",
  "windows-sys 0.61.2",
  "winresource",
 ]

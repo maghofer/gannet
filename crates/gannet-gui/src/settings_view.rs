@@ -33,6 +33,7 @@ use gpui_kit::{
 };
 
 use crate::agent_link::AgentLink;
+use crate::glass::{Glass, Material};
 use crate::palette::Accent;
 use crate::prefs;
 use crate::settings_model::{SaveError, SettingsValues, restart_note, sentence, service_facts};
@@ -750,6 +751,9 @@ impl Render for SettingsPanel {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .when_some(crate::glass::sheet_color(cx), |this, color| {
+                        this.bg(color).rounded_tl(px(8.))
+                    })
                     .overflow_y_scroll()
                     .px_6()
                     .py_4()
@@ -941,28 +945,88 @@ fn render_appearance(cx: &Context<'_, SettingsPanel>) -> AnyElement {
                 .child(now.accent.label()),
         )
         .children(swatches);
-    setting_list(
-        [
+    let glass = now.glass;
+    // One of a few looks, applied at once.
+    let look = |id: String, label: String, new: Glass| {
+        crate::ui::segment(SharedString::from(id), label, new == glass, cx).on_click(
+            move |_, window, cx| {
+                prefs::update(cx, |p| p.glass = new);
+                crate::palette::apply(window, cx);
+            },
+        )
+    };
+    let materials = Material::all().into_iter().map(|material| {
+        look(
+            format!("settings-glass-{}", material.name()),
+            material.label().to_owned(),
+            Glass { material, ..glass },
+        )
+    });
+    let parts = [(false, "Whole window"), (true, "Frame only")].map(|(frame_only, label)| {
+        look(
+            format!("settings-glass-frame-{frame_only}"),
+            label.to_owned(),
+            Glass {
+                frame_only,
+                ..glass
+            },
+        )
+    });
+    let tints = Glass::TINTS.map(|tint| {
+        look(
+            format!("settings-glass-tint-{tint}"),
+            format!("{tint}%"),
+            Glass { tint, ..glass },
+        )
+    });
+    let mut rows = vec![
+        setting(
+            "Accent color",
+            "For what is selected, the main buttons and progress.",
+            accents,
+            cx,
+        )
+        .into_any_element(),
+    ];
+    rows.push(
+        setting(
+            "Window background",
+            "What lies behind the transfers and settings.",
+            crate::ui::segments(cx).children(materials),
+            cx,
+        )
+        .into_any_element(),
+    );
+    if glass.on() {
+        rows.push(
             setting(
-                "Accent color",
-                "For what is selected, the main buttons and progress.",
-                accents,
+                "Where it shows",
+                "Frame only: transfers stay on a solid sheet.",
+                crate::ui::segments(cx).children(parts),
                 cx,
             )
             .into_any_element(),
-            switch_row(
-                "settings-smooth-graph",
-                "Smooth speed graph",
-                "Turn it off on a slow PC: the graph then moves in steps and takes less \
-                 processing power.",
-                !now.no_smooth_graph,
-                |on, _, cx| prefs::update(cx, |p| p.no_smooth_graph = !on),
+        );
+        rows.push(
+            setting(
+                "Tint",
+                "How much of gannet's gray lies over it: less shows more of it.",
+                crate::ui::segments(cx).children(tints),
                 cx,
-            ),
-        ],
+            )
+            .into_any_element(),
+        );
+    }
+    rows.push(switch_row(
+        "settings-smooth-graph",
+        "Smooth speed graph",
+        "Turn it off on a slow PC: the graph then moves in steps and takes less \
+         processing power.",
+        !now.no_smooth_graph,
+        |on, _, cx| prefs::update(cx, |p| p.no_smooth_graph = !on),
         cx,
-    )
-    .into_any_element()
+    ));
+    setting_list(rows, cx).into_any_element()
 }
 
 impl SettingsPanel {

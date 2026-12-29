@@ -9,7 +9,7 @@
 | Category | What you find there |
 | --- | --- |
 | **New transfers** | The [options](copying.md#options) new transfers start with |
-| **Appearance** | The accent color, and the smooth speed graph. Turn the graph's setting off on a slow PC. |
+| **Appearance** | The accent color, the [window background](#window-background), and the smooth speed graph. Turn the graph's setting off on a slow PC. |
 | **Background** | [Start at login, keep the PC awake, quit gannet](background.md) |
 | **Windows** | [The right-click menu and the paste shortcut](paste.md) (only on Windows) |
 | **Network and access** | The address gannet listens on, and [who may use it](#who-may-use-gannet) |
@@ -20,6 +20,20 @@ have typed something. gannet says so if a change needs a restart.
 
 The name of this PC, its shared folders, the receive folder and encryption are in
 **Devices**. See [Copying between PCs](between-pcs.md).
+
+## Window background
+
+Under **Appearance** you choose what lies behind the window's contents:
+
+| Choice | What you see | Where |
+| --- | --- | --- |
+| **Solid** | gannet's plain dark gray | Everywhere |
+| **Color** | A soft gradient in the accent color | Everywhere |
+| **Mica**, **Mica Alt** | The colors of your wallpaper; Mica Alt shows more of them | Windows 11 (22H2 or later) |
+| **Blur** | What is behind the window, blurred | Windows, Mac, and Linux desktops that offer it on Wayland |
+
+**Where it shows** is the whole window, or only its frame, with the transfers on plain gray.
+**Tint** is how much of gannet's gray lies over it.
 
 ## The settings file
 

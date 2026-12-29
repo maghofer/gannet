@@ -155,6 +155,7 @@ pub fn apply(window: &mut Window, cx: &mut App) {
         theme.table_active = theme.primary;
         theme.list_active = theme.primary;
     });
+    crate::glass::apply(window, cx);
 }
 
 /// The meaningful colors.
@@ -190,8 +191,8 @@ pub fn semantic(cx: &App) -> Semantic {
         failed: rgb(0xe06c6c).into(),
         done: rgb(0x5cb87a).into(),
         reading_back: rgb(0x2e6b44).into(),
-        track: rgb(0x18191b).into(),
-        idle: rgb(0x4b4d52).into(),
+        track: crate::glass::track_color(cx).unwrap_or_else(|| rgb(0x18191b).into()),
+        idle: crate::glass::idle_color(cx).unwrap_or_else(|| rgb(0x4b4d52).into()),
     }
 }
 

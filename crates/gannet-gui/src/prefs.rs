@@ -59,6 +59,8 @@ pub struct Prefs {
     pub removed: Vec<String>,
     /// The accent color chosen in Settings.
     pub accent: crate::palette::Accent,
+    /// What shows through the window.
+    pub glass: crate::glass::Glass,
     /// The speed graph moves in steps, which takes less of a slow PC.
     pub no_smooth_graph: bool,
     /// The options new drafts start with (Save as default).
@@ -133,6 +135,9 @@ impl Prefs {
                 "accent" => {
                     prefs.accent = crate::palette::Accent::named(value).unwrap_or_default();
                 }
+                "glass" => {
+                    prefs.glass = crate::glass::Glass::parse(value).unwrap_or_default();
+                }
                 "smooth_graph" => prefs.no_smooth_graph = value == "false",
                 "defaults" => prefs.defaults = serde_json::from_str(value).ok(),
                 "check_updates" => prefs.no_update_check = value == "false",
@@ -179,6 +184,9 @@ impl Prefs {
         }
         if self.accent != Default::default() {
             text += &format!("accent = {}\n", self.accent.name());
+        }
+        if self.glass != Default::default() {
+            text += &format!("glass = {}\n", self.glass.text());
         }
         if self.no_smooth_graph {
             text += "smooth_graph = false\n";
@@ -300,6 +308,11 @@ mod tests {
             cleared_before: Some(1_797_000_000),
             removed: vec!["j1797000000-00ff".into(), "sabc".into()],
             accent: crate::palette::Accent::Violet,
+            glass: crate::glass::Glass {
+                material: crate::glass::Material::Blur,
+                frame_only: true,
+                tint: 40,
+            },
             no_smooth_graph: true,
             defaults: Some(crate::copy_form::Defaults {
                 verify: true,

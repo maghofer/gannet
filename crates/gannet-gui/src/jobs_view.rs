@@ -499,6 +499,8 @@ impl JobsView {
             cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
                 this.window_moved(window, cx);
             }),
+            #[cfg(windows)]
+            crate::glass::stay_dark(window, cx),
         ];
         let weak = cx.weak_entity();
         let table = cx.new(|cx| {
@@ -2215,6 +2217,7 @@ impl JobsView {
         let rule = || div().flex_none().w(gpui_kit::px(1.)).h_3().bg(theme.border);
         let waiting = self.filter_counts[2];
         StatusBar::new()
+            .when_some(crate::glass::bar_color(cx), |this, color| this.bg(color))
             .left(
                 h_flex()
                     .id("connection")
@@ -2323,7 +2326,9 @@ impl JobsView {
                         })),
                 ))
             });
-        gpui_kit::component::TitleBar::new().child(bar)
+        gpui_kit::component::TitleBar::new()
+            .when_some(crate::glass::bar_color(cx), |this, color| this.bg(color))
+            .child(bar)
     }
 
     /// Open the pane on the selected row (or the first), or close it.
@@ -2671,7 +2676,7 @@ impl Render for JobsView {
                 },
             ))
             .size_full()
-            .bg(cx.theme().background)
+            .bg(crate::glass::window_color(cx))
             .text_color(cx.theme().foreground)
             .text_sm()
             // Figures of the same width, so live speeds and counts hold still.
@@ -2690,6 +2695,12 @@ impl Render for JobsView {
                         // Files dropped onto the Local tab: a copy on this PC.
                         // While they are dragged, the overlay offers where.
                         .relative()
+                        // Settings has its own, beside its list.
+                        .when_some(
+                            crate::glass::sheet_color(cx)
+                                .filter(|_| self.tab != WindowTab::Settings),
+                            |this, color| this.bg(color),
+                        )
                         .when(self.tab == WindowTab::Local, |this| {
                             this.on_drag_move::<gpui_kit::ExternalPaths>(cx.listener(
                                 |this, _, _, cx| {
