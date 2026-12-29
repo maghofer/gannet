@@ -54,6 +54,7 @@ struct Saved {
     local: bool,
     local_sources: Vec<String>,
     move_sources: bool,
+    copy_verify: Option<bool>,
     keep_name: bool,
     send_to: Option<crate::copy_form::SendTarget>,
     frames_only: bool,
@@ -79,6 +80,7 @@ impl Saved {
             local: v.local,
             local_sources: v.local_sources.clone(),
             move_sources: v.move_sources,
+            copy_verify: v.copy_verify,
             keep_name: v.keep_name,
             send_to: v.send_to.clone(),
             frames_only: v.frames_only,
@@ -109,6 +111,7 @@ impl Saved {
             local: self.local,
             local_sources: self.local_sources.clone(),
             move_sources: self.move_sources,
+            copy_verify: self.copy_verify,
             keep_name: self.keep_name,
             send_to: self.send_to.clone(),
             frames_only: self.frames_only
@@ -404,7 +407,7 @@ mod tests {
         assert_eq!(r.progress, "Draft · needs a target");
         assert_eq!(r.dest_short, "No target");
         v.set(Field::Dest, if cfg!(windows) { r"D:\in" } else { "/in" });
-        v.move_sources = true;
+        v.set_move(true);
         drafts.set(id, &v);
         assert_eq!(
             row(drafts.get(id).unwrap()).progress,

@@ -454,7 +454,9 @@ PCs, then the others nearby) and **Exports** (the folders it shares). The
 **Visible on the network** switch: on, the agent listens (on `listen`, or
 0.0.0.0:7700) and announces itself; off, it stops listening and keeps the
 address (`visible = false` in settings.toml). Both apply at once, as does a
-changed listen address; copies already running carry on. On Linux, the window also
+changed listen address; copies already running carry on. The window's bottom line
+shows it on every tab: a green dot and **Visible**, or a gray one and **Hidden**,
+beside this PC's name. On Linux, the window also
 offers to open the firewall ([Linux](#linux)). Each PC nearby
 has **Send…** (files or a folder), and files dropped onto a PC are sent
 to it. What other PCs send waits in the **Transfers** tab; select it for

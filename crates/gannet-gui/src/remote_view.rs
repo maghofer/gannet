@@ -31,7 +31,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
     Window, div, prelude::FluentBuilder as _, px,
@@ -1301,6 +1301,22 @@ impl RemoteView {
         self.info.as_ref().is_some_and(|i| !i.listen.is_empty())
     }
 
+    /// Whether the firewall's rules say that nobody gets through.
+    fn is_blocked(&self) -> bool {
+        (self.firewall.closed.as_ref()).is_some_and(|c| c.sure && c.listening)
+    }
+
+    /// Whether other PCs see this one, in words, and the color of its dot.
+    pub fn visibility(&self, cx: &App) -> (&'static str, Hsla) {
+        let sem = crate::palette::semantic(cx);
+        match (self.is_visible(), self.is_loopback_only()) {
+            (false, _) => ("Hidden", sem.idle),
+            (true, true) => ("Visible to this PC only", sem.attention),
+            (true, false) if self.is_blocked() => ("Blocked by the firewall", sem.attention),
+            (true, false) => ("Visible", sem.done),
+        }
+    }
+
     /// The devices that export something to this PC.
     pub fn sources(&self) -> Vec<crate::picker::Device> {
         (self.rows().into_iter())
@@ -1428,8 +1444,9 @@ impl RemoteView {
             .as_ref()
             .and_then(this_pc_card)
             .unwrap_or_else(|| ("This PC".to_owned(), String::new()));
-        // The firewall's rules say that nobody gets through.
-        let blocked = (self.firewall.closed.as_ref()).is_some_and(|c| c.sure && c.listening);
+        let blocked = self.is_blocked();
+        let loopback = visible && self.is_loopback_only();
+        let sem = crate::palette::semantic(cx);
         let help = if visible && (listen.starts_with("127.") || listen.starts_with("[::1]")) {
             format!(
                 "Only programs on this PC can reach it (listening on {listen}). Let other PCs \
@@ -1443,16 +1460,9 @@ impl RemoteView {
             "Other PCs cannot find this one or copy from it. It can still copy from them."
                 .to_owned()
         };
-        let loopback = visible && self.is_loopback_only();
         let dim = theme.muted_foreground;
-        let sem = crate::palette::semantic(cx);
         let editing = self.editing == Some(Editing::Name);
-        let (state, state_color) = match (visible, loopback) {
-            (true, false) if blocked => ("Blocked by the firewall", sem.attention),
-            (true, true) => ("Visible to this PC only", sem.attention),
-            (true, false) => ("Visible", sem.done),
-            (false, _) => ("Hidden", sem.idle),
-        };
+        let (state, state_color) = self.visibility(cx);
         let state = h_flex()
             .id("this-pc-state")
             .test_support()
