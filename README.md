@@ -120,7 +120,7 @@ open the ports. You can also [do it by hand](docs/guide.md#open-the-ports-by-han
 ## Quick start
 
 **In the window:** click **New transfer**, add files or folders under **From** and a
-folder under **To**, and click **Start**. The transfer says **Verified** once every file
+folder under **To**, and click **Start copy**. The transfer says **Verified** once every file
 is in place.
 
 **On the command line**, this copies a folder and reads the copy back from the disk to

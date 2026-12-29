@@ -756,7 +756,7 @@ impl JobsView {
                     .label(match (values.send_to.is_some(), moving) {
                         (true, _) => "Send",
                         (_, true) => "Start move",
-                        _ => "Start",
+                        _ => "Start copy",
                     })
                     .loading(bound && self.new_copy.read(cx).is_submitting())
                     .disabled(missing.is_some())
@@ -948,7 +948,7 @@ impl JobsView {
                 d.local = !device;
                 if device {
                     d.send_to = None;
-                    d.move_sources = false;
+                    d.set_move(false);
                 }
             }
         });
@@ -1158,7 +1158,7 @@ impl JobsView {
         self.edit_draft(id, window, cx, move |v| {
             v.local = false;
             v.send_to = None;
-            v.move_sources = false;
+            v.set_move(false);
             v.set_peer(d.address, d.fingerprint);
             v.set(Field::Export, "");
             v.set(Field::SubPath, "");
@@ -2080,7 +2080,7 @@ impl JobsView {
                     .label("Copy")
                     .checked(!moving)
                     .on_click(cx.listener(move |this, _: &bool, window, cx| {
-                        this.edit_draft(id, window, cx, |d| d.move_sources = false);
+                        this.edit_draft(id, window, cx, |d| d.set_move(false));
                     })),
             )
             .child(
@@ -2098,10 +2098,7 @@ impl JobsView {
                     })
                     .on_click(cx.listener(move |this, _: &bool, window, cx| {
                         // Moving deletes originals: read every copy back first.
-                        this.edit_draft(id, window, cx, |d| {
-                            d.move_sources = true;
-                            d.verify = true;
-                        });
+                        this.edit_draft(id, window, cx, |d| d.set_move(true));
                     })),
             );
         let policy = values.on_conflict;

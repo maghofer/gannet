@@ -203,6 +203,8 @@ pub struct FormValues {
     pub local: bool,
     /// A copy on this PC: delete the originals once copied and verified.
     pub move_sources: bool,
+    /// What `verify` was for Copy while Move, which turns it on, is chosen.
+    pub copy_verify: Option<bool>,
     /// The other PC's folder arrives under its own name, as one of this PC
     /// does, not just what is in it.
     pub keep_name: bool,
@@ -262,7 +264,8 @@ impl Defaults {
             compare_hash: v.compare_hash,
             keep_created: v.keep_created,
             keep_attributes: v.keep_attributes,
-            verify: v.verify,
+            // What Move turned on is not for new copies.
+            verify: v.copy_verify.unwrap_or(v.verify),
             no_auto_resume: v.no_auto_resume,
             save_checksums: v.save_checksums,
             streams: v.get(Field::Streams).to_owned(),
@@ -287,6 +290,21 @@ impl Defaults {
 }
 
 impl FormValues {
+    /// Choose Move or Copy. Move deletes originals, so it turns read back
+    /// on; Copy gets back what it had.
+    pub fn set_move(&mut self, on: bool) {
+        if on == self.move_sources {
+            return;
+        }
+        self.move_sources = on;
+        if on {
+            self.copy_verify = Some(self.verify);
+            self.verify = true;
+        } else if let Some(verify) = self.copy_verify.take() {
+            self.verify = verify;
+        }
+    }
+
     /// Take the options of an earlier copy's request: conflicts, checks,
     /// streams and filters (sources and destination are filled apart).
     pub fn apply_options(&mut self, r: &gannet_api::v1::SubmitJobRequest) {
@@ -301,6 +319,8 @@ impl FormValues {
         self.compare_hash = r.compare_hash;
         self.keep_created = r.keep_created;
         self.keep_attributes = r.keep_attributes;
+        // A move says nothing about copies: those keep what the form had.
+        self.copy_verify = (r.r#move).then(|| self.copy_verify.unwrap_or(self.verify));
         self.verify = r.verify_read_back;
         self.no_auto_resume = r.auto_resume == Some(false);
         self.save_checksums = r.save_checksums;
@@ -939,6 +959,41 @@ mod tests {
         assert_eq!(again.get(Field::NewerThan), "2026-12-01T14:30");
         assert_eq!(again.get(Field::OlderThan), "2026-12-20");
         assert_eq!(again.spec().unwrap().request(), request);
+    }
+
+    /// Move turns read back on; going back to Copy brings back what Copy had.
+    #[test]
+    fn copy_keeps_its_own_read_back() {
+        for had in [false, true] {
+            let mut v = FormValues {
+                local: true,
+                verify: had,
+                ..Default::default()
+            };
+            v.set_move(true);
+            v.set_move(true);
+            assert!(v.move_sources && v.verify);
+            assert_eq!(Defaults::of(&v).verify, had, "defaults are for copies");
+            v.set_move(false);
+            assert!(!v.move_sources);
+            assert_eq!(v.verify, had);
+            // What is chosen for Copy after that counts the next time.
+            v.verify = !had;
+            v.set_move(true);
+            v.set_move(false);
+            assert_eq!(v.verify, !had);
+        }
+
+        // An earlier move, taken up again.
+        let mut again = FormValues::default();
+        again.apply_options(&gannet_api::v1::SubmitJobRequest {
+            r#move: true,
+            verify_read_back: true,
+            ..Default::default()
+        });
+        assert!(again.move_sources && again.verify);
+        again.set_move(false);
+        assert!(!again.verify);
     }
 
     /// Ticks stay with their source: another one has its own, a source

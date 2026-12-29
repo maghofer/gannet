@@ -320,6 +320,7 @@ pub struct JobsView {
     _window: Vec<gpui_kit::Subscription>,
     _table: gpui_kit::Subscription,
     _favorites: gpui_kit::Subscription,
+    _visibility: gpui_kit::Subscription,
     /// The rows of the draft shown, and the sources they were made of.
     source_rows: std::cell::RefCell<cards::SourceRows>,
     focus: FocusHandle,
@@ -509,6 +510,8 @@ impl JobsView {
                 .select_on_modifier_click(false)
         });
         let favorites = cx.observe_global::<Favorites>(|_, cx| cx.notify());
+        // The bottom line says whether this PC is visible.
+        let visibility = cx.observe(&remote, |_, _, cx| cx.notify());
         let table_events = cx.subscribe_in(&table, window, Self::table_event);
         // Shortcuts work from the start, before anything was clicked.
         let focus = cx.focus_handle();
@@ -579,6 +582,7 @@ impl JobsView {
             added_title_bar: gpui_kit::px(0.),
             _table: table_events,
             _favorites: favorites,
+            _visibility: visibility,
             source_rows: Default::default(),
             focus,
         };
@@ -2128,16 +2132,20 @@ impl JobsView {
             .into_any_element()
     }
 
-    /// The bottom line: the agent, and what goes on.
+    /// The bottom line: whether other PCs see this one, or what is wrong
+    /// with the agent; and what goes on.
     fn render_status_bar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
         let sem = crate::palette::semantic(cx);
-        let color = match self.connection {
-            Connection::Connected => sem.done,
-            Connection::Connecting => sem.attention,
-            Connection::AgentNotRunning | Connection::AccessDenied => sem.failed,
+        let (state, color) = match self.connection {
+            // Not known yet: say neither.
+            Connection::Connected if self.host.is_none() => (self.connection.label(), sem.idle),
+            Connection::Connected => self.remote.read(cx).visibility(cx),
+            Connection::Connecting => (self.connection.label(), sem.attention),
+            Connection::AgentNotRunning | Connection::AccessDenied => {
+                (self.connection.label(), sem.failed)
+            }
         };
-        let state = self.connection.label();
         // This PC's name; version, listen address and exports on hover.
         let host = match &self.host {
             Some(host) => host.clone(),
@@ -2154,9 +2162,8 @@ impl JobsView {
                     .aria_label(state)
                     .gap_1p5()
                     .child(div().flex_none().size_2().rounded_full().bg(color))
-                    .when(self.connection != Connection::Connected, |this| {
-                        this.child(state)
-                    })
+                    .child(state)
+                    .child(div().text_color(theme.muted_foreground).child("\u{b7}"))
                     .child(host)
                     .tooltip(move |window, cx| Tooltip::new(info.clone()).build(window, cx)),
             )

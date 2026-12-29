@@ -1360,6 +1360,10 @@ async fn a_firewall_that_blocks_other_pcs_can_be_opened(cx: &mut TestAppContext)
     assert!(shown(cx, handle, "firewall-notice"));
     let state = |cx: &mut TestAppContext| label_of(cx, handle, "this-pc-state");
     assert_eq!(state(cx), "Blocked by the firewall");
+    assert_eq!(
+        label_of(cx, handle, "connection"),
+        "Blocked by the firewall"
+    );
 
     click(cx, handle, "firewall-copy");
     let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
@@ -2697,6 +2701,7 @@ async fn a_lost_agent_keeps_the_last_list_and_says_how_to_start_it(cx: &mut Test
     });
     // The last list stays, with the banner above it.
     assert!(shown(cx, handle, "agent-lost"));
+    assert_eq!(label_of(cx, handle, "connection"), "Agent not running");
     cx.read(|cx| assert!(view.read(cx).has_jobs()));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2757,6 +2762,9 @@ async fn the_remote_tab_lists_nearby_pcs_and_switches_visibility(cx: &mut TestAp
     assert!(!shown(cx, handle, "devices-trusted"), "none is trusted yet");
     let state = |cx: &mut TestAppContext| label_of(cx, handle, "this-pc-state");
     assert_eq!(state(cx), "Hidden");
+    // So does the bottom line, on every tab.
+    let bottom = |cx: &mut TestAppContext| label_of(cx, handle, "connection");
+    assert_eq!(bottom(cx), "Hidden");
 
     // The switch asks the agent to make this PC visible.
     click(cx, handle, "visible-switch");
@@ -2765,6 +2773,7 @@ async fn the_remote_tab_lists_nearby_pcs_and_switches_visibility(cx: &mut TestAp
     });
     assert_eq!(*agent.visible.lock().unwrap(), [true]);
     assert_ne!(state(cx), "Hidden");
+    assert_eq!(bottom(cx), state(cx));
 
     // What another PC sends waits as a card; what this PC sent is listed.
     wait_until(cx, "the offer", |cx| {
@@ -3889,6 +3898,15 @@ async fn the_composer_tiles_and_options_follow_their_rules(cx: &mut TestAppConte
     click(cx, handle, &format!("opt-move-{draft}"));
     let v = values(cx);
     assert!(v.move_sources && v.verify);
+    // Back to Copy, it is off again as it was; on by hand, it stays on.
+    click(cx, handle, &format!("opt-copy-{draft}"));
+    let v = values(cx);
+    assert!(!v.move_sources && !v.verify);
+    click(cx, handle, &format!("opt-verify-{draft}"));
+    click(cx, handle, &format!("opt-move-{draft}"));
+    click(cx, handle, &format!("opt-copy-{draft}"));
+    assert!(values(cx).verify);
+    click(cx, handle, &format!("opt-move-{draft}"));
 
     // A target inside the source is refused.
     let inside = if cfg!(windows) {
