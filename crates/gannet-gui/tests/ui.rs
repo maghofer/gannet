@@ -1289,7 +1289,7 @@ fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     settle(cx);
 }
 
-/// Open Devices & Exports by its tab, once the request to pair it counts
+/// Open Devices by its tab, once the request to pair it counts
 /// has arrived.
 fn open_devices_tab(cx: &mut TestAppContext, handle: AnyWindowHandle, view: &Entity<JobsView>) {
     pump(cx, view, |_| true);
@@ -1299,10 +1299,7 @@ fn open_devices_tab(cx: &mut TestAppContext, handle: AnyWindowHandle, view: &Ent
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let at = window
-            .find_by_label("Devices & Exports (1)")
-            .bounds()
-            .center();
+        let at = window.find_by_label("Devices (1)").bounds().center();
         window.pointer_down(at, MouseButton::Left, cx);
         window.pointer_up(at, MouseButton::Left, cx);
     })
@@ -2224,7 +2221,9 @@ async fn settings_edits_are_saved_and_refusals_and_restarts_shown(cx: &mut TestA
         assert!(v.allowed_users.is_empty());
         assert!(!panel.read(cx).has_unsaved_changes(cx));
     });
-    // The name, received files and exports are in Devices & Exports; the
+    click(cx, handle, "settings-page-network");
+    assert!(!shown(cx, handle, "settings-save"), "nothing to save yet");
+    // The name, received files and exports are in Devices; the
     // listen address is folded behind its summary.
     assert!(!shown(cx, handle, "settings-device-name"));
     assert!(!shown(cx, handle, "settings-add-export"));
@@ -2238,7 +2237,15 @@ async fn settings_edits_are_saved_and_refusals_and_restarts_shown(cx: &mut TestA
     click(cx, handle, "settings-add-user");
     type_into(cx, handle, "settings-user-1".into(), "nobody");
     type_into(cx, handle, "settings-listen".into(), "0.0.0.0:7701");
-    cx.read(|cx| assert!(panel.read(cx).has_unsaved_changes(cx), "the footer says so"));
+    cx.read(|cx| assert!(panel.read(cx).has_unsaved_changes(cx)));
+    // Going elsewhere and back keeps what was typed.
+    click(cx, handle, "tab-transfers");
+    click(cx, handle, "settings");
+    assert!(shown(cx, handle, "settings-unsaved"));
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).values(cx).listen),
+        "0.0.0.0:7701"
+    );
 
     // Save sends that, and the exports as read; the refusal shows under
     // the second account.
@@ -2274,7 +2281,7 @@ async fn settings_edits_are_saved_and_refusals_and_restarts_shown(cx: &mut TestA
     assert!(!shown(cx, handle, "settings-restart"));
 
     // Remove that account and save again: the agent takes it, and the
-    // sheet says how to restart the service for the listen change.
+    // page says how to restart the service for the listen change.
     click(cx, handle, "settings-user-remove-1");
     assert!(!shown(cx, handle, "settings-user-error-1"));
     click(cx, handle, "settings-save");
@@ -2290,7 +2297,7 @@ async fn settings_edits_are_saved_and_refusals_and_restarts_shown(cx: &mut TestA
         "{note}"
     );
     assert!(shown(cx, handle, "settings-restart"));
-    assert!(shown(cx, handle, "settings-save"), "the sheet stays open");
+    assert!(!shown(cx, handle, "settings-save"), "nothing left to save");
 }
 
 #[gpui_kit::test]
@@ -2396,6 +2403,7 @@ async fn the_window_is_dark_in_the_accent_chosen(cx: &mut TestAppContext) {
         cx.read(|cx| gpui_kit::component::Theme::global(cx).button_primary)
     };
     let ice = button(cx);
+    click(cx, handle, "settings-page-appearance");
     click(cx, handle, "settings-accent-violet");
     cx.read(|cx| {
         use gannet_gui::{palette::Accent, prefs};
@@ -2432,6 +2440,7 @@ async fn the_background_agent_is_changed_and_stopped_in_settings(cx: &mut TestAp
     wait_until(cx, "the settings to load", |cx| {
         cx.read(|cx| !panel.read(cx).is_loading())
     });
+    click(cx, handle, "settings-page-background");
     click(cx, handle, "settings-keep-awake");
     wait_until(cx, "the change", |_| {
         let saved = agent.saved.lock().unwrap();
@@ -2595,7 +2604,22 @@ async fn shortcuts_open_new_copy_and_settings(cx: &mut TestAppContext) {
             "ctrl-,"
         },
     );
-    assert!(shown(cx, handle, "settings-save"), "Ctrl+, opens Settings");
+    assert!(
+        shown(cx, handle, "settings-page-transfers"),
+        "Ctrl+, opens Settings"
+    );
+    // The table is out of sight: its keys do nothing to it.
+    let rows = cx.read(|cx| view.read(cx).drafts().len());
+    press(cx, handle, "delete");
+    assert_eq!(cx.read(|cx| view.read(cx).drafts().len()), rows);
+    // Escape goes back to where it was opened from.
+    press(cx, handle, "escape");
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).tab(),
+            gannet_gui::jobs_view::WindowTab::Remote
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -4201,7 +4225,7 @@ async fn the_first_screen_starts_a_transfer_of_each_kind(cx: &mut TestAppContext
     }
 }
 
-/// Each device in Devices & Exports starts a transfer to it or from it, and
+/// Each device in Devices starts a transfer to it or from it, and
 /// the address field shows only once asked for.
 #[gpui_kit::test]
 async fn a_device_row_sends_and_copies_from(cx: &mut TestAppContext) {
@@ -4649,6 +4673,7 @@ async fn a_newer_version_is_announced_quietly(cx: &mut TestAppContext) {
     click(cx, handle, "update-dismiss");
     assert!(!shown(cx, handle, "update-notice"));
     click(cx, handle, "settings");
+    click(cx, handle, "settings-page-about");
     wait_until(cx, "the settings", |cx| {
         shown(cx, handle, "settings-check-now")
     });

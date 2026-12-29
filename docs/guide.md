@@ -199,7 +199,7 @@ when it failed there.
 **Save checksums…**, in the menu of a finished transfer and in the lower part,
 saves the same list as `gannet checksums`. It says first where the list goes
 (**Change folder…** picks another place), and afterwards how many files are in it
-and which are not. **Save checksums when done**, among the options of a new transfer to a
+and which are not. **Save checksums**, among the options of a new transfer to a
 folder on this PC or a share, does it without asking, as `gannet copy --save-checksums`
 does. It is off at first; Settings has it among what new transfers start with.
 
@@ -271,8 +271,8 @@ entries of other programs have it too. Drives don't have it.
 On Windows, gannet can also paste what you copied with Ctrl+C in a file manager.
 Ctrl+V stays as it is; you choose each time which of the two copies.
 
-- **Ctrl+Shift+V**, once **Ctrl+Shift+V pastes with gannet** is on in Settings. **Change
-  keys…** beside it takes other keys. It works in Explorer, on the desktop and in
+- **Ctrl+Shift+V**, once **Paste with a shortcut** is on in Settings, under **Windows**.
+  The button beside the switch takes other keys. It works in Explorer, on the desktop and in
   [Arke](https://github.com/Koimsurai/Arke), in the folder that is open. gannet only takes
   these keys while one of them is in front and files are on the clipboard; everywhere else
   they do what they always did. In a place that is no folder, such as This PC, gannet
@@ -356,16 +356,19 @@ a name that does not resolve stops the agent with an error. A refused
 client says that this account is not allowed to use the agent and to ask an
 administrator to add it to `allowed_users`.
 
-In the window, **Settings** also holds what new transfers start with, the window's accent
-color, whether the speed graph moves smoothly (turn it off on a slow PC) and whether it looks for new versions; these apply at once and stay on this PC. The rest of it edits the same
-file through the agent: the listen
-address (empty: receive only) and `allowed_users`. It also shows how the agent runs (service or console,
-account, state folder, settings file, log). Save asks the agent to check and
-save everything; a refused value shows its reason under its field, and a
-change that needs a restart says so, with the `gannet-agent service stop` /
-`start` commands when the agent is a service.
+In the window, **Settings** lists its categories on the left. **New transfers** holds what
+those start with, **Appearance** the accent color and whether the speed graph moves smoothly
+(turn it off on a slow PC), and **Updates and about** whether the window looks for new
+versions, and how the agent runs (service or console, account, state folder, settings file,
+log). Every switch applies at once.
 
-**Settings** also says what the background agent does by itself. A switch starts it
+**Network and access** edits the same file through the agent: the listen address (empty:
+receive only) and `allowed_users`. **Save** shows there once you have typed something. The
+agent checks it; a refused value shows its reason under its field, and a change that needs a
+restart says so, with the `gannet-agent service stop` / `start` commands when the agent is a
+service.
+
+**Background** says what the background agent does by itself. A switch starts it
 when you log in. On Windows it is the same as the box in Setup, and an update leaves it as
 it is; there is more on it for [Linux](#linux) and [macOS](#macos).
 
@@ -416,7 +419,7 @@ Each agent makes a key on its first start (`identity.key` in its state
 directory; keep it, or the PC becomes a new device to the others). Its
 fingerprint gives the PC a two-word name such as "Wise Cherry" plus a short
 code, the same on every PC that sees it. `name = "Scanner room"` in
-settings.toml (or **Rename** in Devices & Exports) shows another name
+settings.toml (or **Rename** in Devices) shows another name
 instead; the two words stay beside it.
 
 Agents find each other on the LAN with DNS-SD over mDNS (`_gannet._tcp`,
@@ -448,10 +451,10 @@ this, an agent also announces the speed of each of its addresses; with one of
 0.7 or older only this PC's side counts. On macOS speeds are not
 known, so the addresses are tried in the order they were found.
 
-In the window, the **Devices & Exports** tab has three parts: **This PC** (its
-name, whether others see it, where received files go), **Devices** (the trusted
-PCs, then the others nearby) and **Exports** (the folders it shares). The
-**Visible on the network** switch: on, the agent listens (on `listen`, or
+In the window, the **Devices** tab has two parts: this PC (its name, whether
+others see it, its **Shared folders**, which are its exports, and where
+received files go) and **Other PCs** (the trusted ones, the others nearby, and
+those that can't be reached now). The **Visible to other PCs** switch: on, the agent listens (on `listen`, or
 0.0.0.0:7700) and announces itself; off, it stops listening and keeps the
 address (`visible = false` in settings.toml). Both apply at once, as does a
 changed listen address; copies already running carry on. The window's bottom line
@@ -472,10 +475,10 @@ checks it and runs `gannet trust accept`. Each keeps the other in
 `gannet trust remove NAME` stops trusting one at once. In the window, a
 PC nearby has **Trust…**, and a request to pair shows above the PCs with the
 code, **Accept** and **Decline**. What a trusted PC sends lands in the
-receive folder without asking; `gannet trust ask NAME` (or **Accept from it** in the PC's row) makes this PC ask again for that one, and
+receive folder without asking; `gannet trust ask NAME` (or **Ask me first** beside **What it sends**) makes this PC ask again for that one, and
 `ask_receive_folder` asks for everyone. **Copy from…** opens a new
-transfer browsing that PC's exports, and Devices & Exports sets who may see each
-of yours. Every export has an
+transfer browsing that PC's exports, and **Shared folders** in Devices sets who may see
+each of yours. Every export has an
 audience (`[audiences]` in settings.toml): exports without one are open to
 anyone on the network, as before, while an export added from now on is for
 trusted PCs only (`name = "trusted"`), or for chosen PCs (a list of
@@ -488,8 +491,8 @@ for 24 hours, and the other PC gets an offer: `gannet offers` lists it with
 the sender, the number of files and the size, `gannet accept` copies it
 like any job (resumable, verified) and `gannet decline` says no. Accepted
 files go to the receive folder, in a folder named after the sending PC. It is
-`Downloads/gannet` in the agent account's home at first. **Received files** in Devices &
-Exports changes it, and so does `gannet receive-folder PATH`, at once; without a path, that
+`Downloads/gannet` in the agent account's home at first. **Received files** in Devices
+changes it, and so does `gannet receive-folder PATH`, at once; without a path, that
 shows it. In settings.toml it is `receive_folder`. With
 `ask_receive_folder = true` each accept needs `--dest`. `gannet offers`
 also shows what this PC sent and how it went; `gannet unsend NAME` takes
@@ -504,7 +507,7 @@ older still copy from each other as before, without names or trust.
 
 ### Encryption
 
-The **Encryption** switch in Devices & Exports (`encrypt = true` in
+The **Encryption** switch in Devices (`encrypt = true` in
 settings.toml, from the agent's next start) makes this PC use only
 encrypted connections to other PCs: for copies, browsing, offers and
 requests to pair. It is on by default; `encrypt = false` turns it off. In the
@@ -589,8 +592,8 @@ gannet-agent service start
 
 ### Linux
 
-**A PC you log in to:** switch on **Start when I log in** in Settings, under **Background
-agent**. It is off at first and needs no administrator's password.
+**A PC you log in to:** switch on **Start when I log in** in Settings, under
+**Background**. It is off at first and needs no administrator's password.
 
 - The switch adds a systemd unit of your own, `~/.config/systemd/user/gannet-agent.service`,
   and turning it off deletes that file. Turn it off before you delete gannet: the agent of
@@ -645,7 +648,7 @@ Other PCs must reach the agent's port (TCP 7700 by default) and mDNS
 (UDP 5353), or they can neither copy from it nor accept what it sends.
 
 While this PC is visible, the window looks for firewalld and ufw. Where one is in the
-way, **Devices & Exports** and a new transfer to another PC say so, with two buttons:
+way, **Devices** and a new transfer to another PC say so, with two buttons:
 
 - **Open the ports…** asks for an administrator's password and adds the rules, for good.
   The desktop needs a program that asks for passwords (a polkit agent). GNOME, KDE and
@@ -656,7 +659,7 @@ With firewalld, the rules go into the zones that this PC's network cards are in.
 its rules only to administrators, so gannet can't see whether the ports are already open
 there; close the notice if they are. On some systems firewalld doesn't answer without a
 password either. gannet then goes by the zone files in `/etc/firewalld/zones`, if it may
-read them. Turning **Visible on the network** off leaves the rules
+read them. Turning **Visible to other PCs** off leaves the rules
 in place. The agent and the `gannet` command never touch the firewall.
 
 #### Open the ports by hand
@@ -678,7 +681,7 @@ This part has only had short tests on one of GitHub's Macs, none on a Mac in use
 [tell us](https://github.com/maghofer/gannet/issues) what works and what doesn't.
 
 **A Mac you log in to:** switch on **Start when I log in** in Settings, under
-**Background agent**. It is off at first. gannet has to be in Applications for this, not
+**Background**. It is off at first. gannet has to be in Applications for this, not
 on the disk image.
 
 - The switch writes `~/Library/LaunchAgents/io.github.maghofer.gannet.agent.plist`, which

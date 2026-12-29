@@ -2,14 +2,15 @@
 
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::{InputState, Position},
+    v_flex,
 };
 use gpui_kit::{
     AnyElement, App, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, SharedString, Size, Styled as _, TestSupportExt as _, Window, WindowButton,
-    WindowButtonLayout, WindowControls, div, px, size,
+    WindowButtonLayout, WindowControls, div, prelude::FluentBuilder as _, px, size,
 };
 
 /// The room for what the window shows: without the shadow around it, which
@@ -113,6 +114,91 @@ pub fn choice(
 ) -> Button {
     let button = Button::new(id).small().label(label);
     if on { button.primary() } else { button.ghost() }
+}
+
+/// A few choices of which one holds, side by side on a dark strip; each is a
+/// [`segment`].
+pub fn segments(cx: &App) -> gpui_kit::Div {
+    h_flex()
+        .flex_none()
+        .gap_0p5()
+        .p_0p5()
+        .rounded(cx.theme().radius_lg)
+        .bg(crate::palette::semantic(cx).track)
+}
+
+/// One of [`segments`]: the one that holds is raised, in gray, as the accent
+/// is for what is selected in lists and for the main buttons.
+pub fn segment(
+    id: impl Into<gpui_kit::ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> Button {
+    let button = Button::new(id).small().label(label).toggled(on);
+    if !on {
+        return button.ghost();
+    }
+    filled(button, cx.theme().tab_active, cx)
+}
+
+/// `button` in one color, also under the pointer: it can't be chosen more
+/// than it is.
+pub fn filled(button: Button, color: Hsla, cx: &App) -> Button {
+    button
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(color)
+                .foreground(cx.theme().tab_active_foreground)
+                .hover(color)
+                .active(color),
+        )
+        // The library thins a color of one's own out.
+        .bg(color)
+}
+
+/// A surface a little lighter than the window, for what belongs together.
+pub fn panel(cx: &App) -> gpui_kit::Div {
+    v_flex()
+        .min_w_0()
+        .rounded(cx.theme().radius_lg)
+        .bg(cx.theme().group_box)
+}
+
+/// A title with a line below it that says what it is about.
+pub fn titled(title: impl IntoElement, help: impl IntoElement, cx: &App) -> gpui_kit::Div {
+    v_flex().flex_1().min_w_0().child(title).child(
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(help),
+    )
+}
+
+/// A setting in a [`setting_list`]: what it is, what it does, and its
+/// control at the end.
+pub fn setting(
+    title: impl IntoElement,
+    help: impl IntoElement,
+    control: impl IntoElement,
+    cx: &App,
+) -> gpui_kit::Div {
+    h_flex()
+        .px_3()
+        .py_2()
+        .gap_4()
+        .child(titled(title, help, cx))
+        .child(h_flex().flex_none().gap_2().child(control))
+}
+
+/// Settings that belong together, with a line between each two.
+pub fn setting_list(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> gpui_kit::Div {
+    let line = cx.theme().border;
+    panel(cx).children(rows.into_iter().enumerate().map(|(ix, row)| {
+        div()
+            .when(ix > 0, |this| this.border_t_1().border_color(line))
+            .child(row)
+    }))
 }
 
 /// Whether a device is on the network now, as a dot.

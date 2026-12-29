@@ -148,9 +148,7 @@ pub fn option_help(key: &str) -> &'static str {
 /// One line on what a policy does with a file that is already there.
 pub fn policy_help(p: ConflictPolicy) -> &'static str {
     match p {
-        ConflictPolicy::SkipIdentical => {
-            "A file with the same size and time is skipped; a different one is replaced."
-        }
+        ConflictPolicy::SkipIdentical => "Same size and time: skipped. Different: replaced.",
         ConflictPolicy::Overwrite => "Every existing file is replaced.",
         ConflictPolicy::Skip => "Existing files are never touched.",
         ConflictPolicy::Rename => {

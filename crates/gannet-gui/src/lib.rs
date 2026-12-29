@@ -47,6 +47,3 @@ pub mod source_rows;
 pub mod speed_graph;
 pub mod ui;
 pub mod updates;
-
-/// Width of every sheet, in rem so it scales with the interface.
-pub const SHEET_WIDTH: f32 = 36.;

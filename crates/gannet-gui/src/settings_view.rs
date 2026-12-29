@@ -1,45 +1,124 @@
-//! The Settings sheet: what new transfers start with, the accent color, the
-//! speed graph, what the background agent does by itself, updates, where this
-//! PC listens (advanced), who may use the agent, and how the
-//! agent runs. This PC's name, exports and received files live in Devices &
-//! Exports.
+//! The Settings page, a category at a time: what new transfers start with,
+//! the accent color and the speed graph, what gannet adds to Windows, what
+//! the background agent does by itself, where this PC listens and who may
+//! use the agent, updates and how the agent runs. This PC's name, shared
+//! folders and received files live in Devices.
 //!
-//! Transfer defaults, the accent, the graph and updates apply at once and are
-//! kept on this PC; what the background agent does applies at once too.
-//! The rest is the agent's settings file: the sheet reads it each time it
-//! opens and sends all of it with Save (what it does not show, as read).
-//! The agent checks it; a refused value shows its message under its own
-//! field and nothing typed is lost. A change that applies only after the
+//! All switches apply at once. What is typed (the address to listen on and
+//! the accounts) is sent with Save, which shows once something was typed:
+//! it goes with the rest of the agent's settings file, as read when the page
+//! opened. The agent checks it; a refused value shows its message under its
+//! own field and nothing typed is lost. A change that applies only after the
 //! agent restarts says so, with how to restart this agent.
 
 use gannet_api::SettingField;
 use gannet_api::v1::{AgentInfo, UpdateSettingsResponse};
+use gpui_kit::assets::IconName as Asset;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Placement, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
     WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
-    form::{field, v_form},
     h_flex,
     input::{Input, InputEvent, InputState},
-    radio::{Radio, RadioGroup},
+    menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::agent_link::AgentLink;
 use crate::palette::Accent;
 use crate::prefs;
 use crate::settings_model::{SaveError, SettingsValues, restart_note, sentence, service_facts};
+use crate::ui::{setting, setting_list};
 use crate::updates::Updates;
 
 /// Why nothing came back from the link.
 const LINK_ENDED: &str = "the connection to the agent has ended";
+
+/// The categories, as listed on the left.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    NewTransfers,
+    Appearance,
+    /// What gannet adds to Windows; only there.
+    Windows,
+    Background,
+    Network,
+    About,
+}
+
+impl Page {
+    const ALL: [Self; 6] = [
+        Self::NewTransfers,
+        Self::Appearance,
+        Self::Windows,
+        Self::Background,
+        Self::Network,
+        Self::About,
+    ];
+
+    /// The element ID of its entry.
+    fn id(self) -> &'static str {
+        match self {
+            Self::NewTransfers => "settings-page-transfers",
+            Self::Appearance => "settings-page-appearance",
+            Self::Windows => "settings-page-windows",
+            Self::Background => "settings-page-background",
+            Self::Network => "settings-page-network",
+            Self::About => "settings-page-about",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::NewTransfers => "New transfers",
+            Self::Appearance => "Appearance",
+            Self::Windows => "Windows",
+            Self::Background => "Background",
+            Self::Network => "Network and access",
+            Self::About => "Updates and about",
+        }
+    }
+
+    fn icon(self) -> Asset {
+        match self {
+            Self::NewTransfers => Asset::Copy,
+            Self::Appearance => Asset::Palette,
+            Self::Windows => Asset::AppWindow,
+            Self::Background => Asset::Clock,
+            Self::Network => Asset::Shield,
+            Self::About => Asset::Info,
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::NewTransfers => {
+                "What every new transfer starts with. Each one can still change it, and its Save \
+                 as default sets these too."
+            }
+            Self::Appearance => "How the window looks on this PC.",
+            Self::Windows => {
+                "What gannet adds to Explorer and other file managers. Windows 11 has the menu \
+                 entries under Show more options."
+            }
+            Self::Background => {
+                "The background agent does the copying and answers other PCs, also while this \
+                 window is closed."
+            }
+            Self::Network => "Rarely changed.",
+            Self::About => "gannet and its background agent on this PC.",
+        }
+    }
+}
 
 /// The input of one allowed account.
 struct UserInput {
@@ -47,15 +126,16 @@ struct UserInput {
     _subscription: Subscription,
 }
 
-/// The sheet's state; lives as long as the window.
+/// The page's state; lives as long as the window.
 pub struct SettingsPanel {
+    page: Page,
     link: AgentLink,
     updates: Entity<Updates>,
     listen: Entity<InputState>,
     listen_empty: bool,
     /// The listen address field is shown (it is folded to a summary).
     network_open: bool,
-    /// The settings as read, for what the sheet does not show.
+    /// The settings as read, for what the page does not show.
     kept: SettingsValues,
     users: Vec<UserInput>,
     loading: bool,
@@ -109,6 +189,7 @@ impl SettingsPanel {
         let (listen, sub) = make_input("Not listening: this PC only receives", "", window, cx);
         let watch_updates = cx.observe(&updates, |_, _, cx| cx.notify());
         Self {
+            page: Page::default(),
             link,
             updates,
             listen,
@@ -138,7 +219,7 @@ impl SettingsPanel {
         }
     }
 
-    /// What the sheet holds now.
+    /// What the page holds now.
     pub fn values(&self, cx: &App) -> SettingsValues {
         let text = |i: &Entity<InputState>| i.read(cx).value().to_string();
         SettingsValues {
@@ -223,9 +304,44 @@ impl SettingsPanel {
         .detach();
     }
 
+    /// The page is shown now. What was typed and not saved is still there;
+    /// otherwise the settings are read again.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.has_unsaved_changes(cx) {
+            self.network_open = false;
+            self.load(window, cx);
+        }
+    }
+
+    /// Something else is shown now: no keys are waited for any more.
+    pub fn leave(&mut self) {
+        #[cfg(windows)]
+        {
+            self.choosing_keys = None;
+            self.paste_error = None;
+        }
+    }
+
+    /// Show one category.
+    pub fn show(&mut self, page: Page, cx: &mut Context<'_, Self>) {
+        self.leave();
+        self.page = page;
+        cx.notify();
+    }
+
     /// Show the listen address field unfolded (Network settings…).
     pub fn open_network(&mut self, cx: &mut Context<'_, Self>) {
         self.network_open = true;
+        self.show(Page::Network, cx);
+    }
+
+    /// Back to what the agent has.
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(clean) = self.clean.clone() {
+            self.set_values(&clean, window, cx);
+        }
+        self.error = None;
+        self.network_open = false;
         cx.notify();
     }
 
@@ -242,7 +358,7 @@ impl SettingsPanel {
     }
 
     /// Check and save everything shown. The agent's answer shows in the
-    /// sheet; the sheet stays open.
+    /// sheet; the page stays open.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.saving || self.loading || self.load_error.is_some() {
             return;
@@ -334,19 +450,20 @@ impl SettingsPanel {
 
     /// Where other PCs reach this one: a summary, and the address field
     /// behind Change….
-    fn render_network(&self, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_listen(&self, cx: &Context<'_, Self>) -> AnyElement {
         let listen = self.listen.read(cx).value().to_string();
         let running_on = self
             .info
             .as_ref()
             .map(|i| i.listen.clone())
             .filter(|l| !l.is_empty());
-        let open = self.network_open || self.field_error(SettingField::Listen).is_some();
+        let refused = self.field_error(SettingField::Listen);
+        let open = self.network_open || refused.is_some();
         let summary = match (self.listen_empty, &running_on) {
-            (true, Some(at)) => format!("{} (from the agent's command line)", listen_summary(at)),
+            (true, Some(at)) => listen_summary(at),
             _ => listen_summary(&listen),
         };
-        let listen_help = match (self.listen_empty, running_on) {
+        let help = match (self.listen_empty, running_on) {
             // The agent listens though the file says not to: the command line.
             (true, Some(at)) => format!(
                 "The settings file has none, but this run listens on {at}, given on the \
@@ -355,55 +472,41 @@ impl SettingsPanel {
             (true, None) => "Not listening: other PCs can't copy from this one or receive what \
                              it sends. Enter an address such as 0.0.0.0:7700."
                 .to_owned(),
-            (false, _) => "Address and port other PCs reach this one at while it is visible. \
-                           0.0.0.0 means every network; 127.0.0.1 only this PC. A change \
-                           applies at once."
+            (false, _) if open => "Address and port other PCs reach this one at while it is \
+                                   visible. 0.0.0.0 means every network; 127.0.0.1 only this \
+                                   PC. Applies as soon as it is saved."
                 .to_owned(),
+            (false, _) => "Where other PCs reach this one while it is visible.".to_owned(),
         };
-        v_flex()
-            .gap_2()
-            .child(section_title(
-                "Network (advanced)",
-                "Rarely changed: where this PC listens for other PCs.",
-                cx,
-            ))
+        let control = h_flex()
+            .gap_3()
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("settings-listen-summary")
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .child(summary),
-                    )
-                    .when(!open, |this| {
-                        this.child(
-                            Button::new("settings-network-change")
-                                .small()
-                                .outline()
-                                .label("Change…")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.network_open = true;
-                                    this.listen.update(cx, |i, cx| i.focus(window, cx));
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                div()
+                    .id("settings-listen-summary")
+                    .test_support()
+                    .child(summary),
             )
+            .when(!open, |this| {
+                this.child(
+                    Button::new("settings-network-change")
+                        .small()
+                        .label("Change…")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.network_open = true;
+                            this.listen.update(cx, |i, cx| i.focus(window, cx));
+                            cx.notify();
+                        })),
+                )
+            });
+        v_flex()
+            .child(setting("Listen on", help, control, cx))
             .when(open, |this| {
                 this.child(
-                    v_form().small().child(
-                        field()
-                            .label("Listen address")
-                            .description(listen_help)
-                            .when_some(self.field_error(SettingField::Listen), |this, e| {
-                                this.error(e)
-                            })
-                            .child(Input::new(&self.listen).id("settings-listen").small()),
-                    ),
+                    fields()
+                        .child(Input::new(&self.listen).id("settings-listen").small())
+                        .when_some(refused, |this, e| {
+                            this.child(self.error_line("settings-listen-error".into(), e, cx))
+                        }),
                 )
             })
             .into_any_element()
@@ -411,11 +514,11 @@ impl SettingsPanel {
 
     fn render_users(&self, cx: &Context<'_, Self>) -> AnyElement {
         let help = if cfg!(windows) {
-            "Accounts that may use this agent besides the account it runs as and \
-             administrators, as NAME or DOMAIN\\NAME. Takes effect when the agent restarts."
+            "The account it runs as, administrators, and the accounts added here as NAME or \
+             DOMAIN\\NAME. A change takes effect when the agent restarts."
         } else {
-            "A group whose members may use this agent, as group:NAME. Takes effect when the \
-             agent restarts."
+            "The account it runs as, and the members of the groups added here as group:NAME. A \
+             change takes effect when the agent restarts."
         };
         let rows = self.users.iter().enumerate().map(|(i, row)| {
             v_flex()
@@ -445,88 +548,26 @@ impl SettingsPanel {
                     this.child(self.error_line(format!("settings-user-error-{i}"), e, cx))
                 })
         });
+        let add = Button::new("settings-add-user")
+            .small()
+            .label(if cfg!(windows) {
+                "Add account…"
+            } else {
+                "Add group…"
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.add_user(window, cx)));
         v_flex()
-            .gap_2()
-            .child(section_title("Who may use the agent", help, cx))
-            .children(rows)
-            .child(
-                h_flex().child(
-                    Button::new("settings-add-user")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Plus)
-                        .label(if cfg!(windows) {
-                            "Add account"
-                        } else {
-                            "Add group"
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.add_user(window, cx))),
-                ),
-            )
+            .child(setting("Who may use the agent", help, add, cx))
+            .when(!self.users.is_empty(), |this| {
+                this.child(fields().children(rows))
+            })
             .into_any_element()
     }
 
-    fn render_agent(&self, cx: &Context<'_, Self>) -> AnyElement {
-        let theme = cx.theme();
-        let body: AnyElement = match &self.info {
-            Some(info) => v_flex()
-                .gap_1()
-                .children(service_facts(info).into_iter().map(|(label, value)| {
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .text_sm()
-                        .child(
-                            div()
-                                .w(px(110.))
-                                .flex_none()
-                                .text_color(theme.muted_foreground)
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(crate::model::breakable_path(&value)),
-                        )
-                }))
-                .into_any_element(),
-            None => div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("The agent has not said yet.")
-                .into_any_element(),
-        };
-        v_flex()
-            .gap_2()
-            .child(section_title(
-                "About this agent",
-                "How the agent on this PC runs. Change these with gannet-agent service.",
-                cx,
-            ))
-            .child(body)
-            .into_any_element()
-    }
-}
-
-impl Render for SettingsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        if self.loading {
-            return h_flex()
-                .gap_2()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(Spinner::new().small())
-                .child("Reading the agent's settings…")
-                .into_any_element();
-        }
-        if let Some(e) = &self.load_error {
-            return Alert::error("settings-load-error", e.clone())
-                .small()
-                .into_any_element();
-        }
-        // A refusal about a value this sheet does not show (it is changed
-        // in Devices & Exports) shows here.
+    /// Network and access, with Save once something was typed.
+    fn render_network(&self, cx: &Context<'_, Self>) -> AnyElement {
+        // A refusal about a value this page does not show (it is changed in
+        // Devices) shows here.
         let general_error = self
             .error
             .as_ref()
@@ -544,27 +585,44 @@ impl Render for SettingsPanel {
             .filter(|s| !s.restart_needed)
             .map(|s| format!("Saved. {}", sentence(&s.message)).trim().to_owned());
         v_flex()
-            .gap_5()
-            // Applies at once, and is what people come here for most.
-            .child(render_defaults(cx))
-            .child(render_accent(cx))
-            .child(render_graph(cx))
-            .children(self.render_menu(cx))
-            .children(self.render_paste(cx))
-            .child(self.render_background(cx))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(section_title(
-                        "Updates",
-                        "New versions of gannet are published on github.com.",
-                        cx,
-                    ))
-                    .child(self.updates.update(cx, |u, cx| u.render_settings(cx))),
-            )
-            .child(self.render_network(cx))
-            .child(self.render_users(cx))
-            .child(self.render_agent(cx))
+            .gap_3()
+            .child(setting_list(
+                [self.render_listen(cx), self.render_users(cx)],
+                cx,
+            ))
+            .when(self.has_unsaved_changes(cx), |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            div()
+                                .id("settings-unsaved")
+                                .test_support()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Not saved yet"),
+                        )
+                        .child(
+                            Button::new("settings-discard")
+                                .small()
+                                .ghost()
+                                .label("Discard")
+                                .disabled(self.saving)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.discard(window, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("settings-save")
+                                .small()
+                                .primary()
+                                .label("Save")
+                                .loading(self.saving)
+                                .disabled(self.saving)
+                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        ),
+                )
+            })
             .when_some(general_error, |this, e| {
                 this.child(observed(
                     "settings-save-error",
@@ -587,101 +645,245 @@ impl Render for SettingsPanel {
             })
             .into_any_element()
     }
+
+    /// Updates, and how the agent on this PC runs.
+    fn render_about(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let updates = self.updates.update(cx, |u, cx| u.render_settings(cx));
+        let facts = match &self.info {
+            Some(info) => service_facts(info),
+            None => vec![("Agent", "It has not said yet.".to_owned())],
+        };
+        let dim = cx.theme().muted_foreground;
+        v_flex()
+            .gap_3()
+            .child(updates)
+            .child(
+                crate::ui::panel(cx)
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .child("Background agent")
+                    .children(facts.into_iter().map(|(label, value)| {
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .child(div().w(px(110.)).flex_none().text_color(dim).child(label))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(crate::model::breakable_path(&value)),
+                            )
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// `page`, for which the agent's settings may still be on their way.
+    fn render_page(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let of_agent = matches!(self.page, Page::Background | Page::Network);
+        if of_agent && self.loading {
+            return h_flex()
+                .gap_2()
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().small())
+                .child("Reading the agent's settings…")
+                .into_any_element();
+        }
+        if let Some(e) = self.load_error.as_ref().filter(|_| of_agent) {
+            return Alert::error("settings-load-error", e.clone())
+                .small()
+                .into_any_element();
+        }
+        match self.page {
+            Page::NewTransfers => render_defaults(cx),
+            Page::Appearance => render_appearance(cx),
+            Page::Windows => self.render_windows(cx),
+            Page::Background => self.render_background(cx),
+            Page::Network => self.render_network(cx),
+            Page::About => self.render_about(cx),
+        }
+    }
+}
+
+impl Render for SettingsPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let body = self.render_page(cx);
+        let theme = cx.theme();
+        let pages = Page::ALL
+            .into_iter()
+            .filter(|page| cfg!(windows) || *page != Page::Windows);
+        let list = v_flex()
+            .flex_none()
+            .w(px(196.))
+            .h_full()
+            .gap_0p5()
+            .p_2()
+            .bg(theme.sidebar)
+            .children(pages.map(|page| {
+                let on = page == self.page;
+                let entry = Button::new(page.id())
+                    .w_full()
+                    .toggled(on)
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)));
+                let entry = if on { entry.primary() } else { entry.ghost() };
+                // Its words from the start, not in the middle.
+                entry
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .text_sm()
+                            .child(Icon::new(page.icon()).small())
+                            .child(page.label()),
+                    )
+                    .accessibility_label(page.label())
+            }));
+        h_flex()
+            .size_full()
+            .items_stretch()
+            .text_sm()
+            .child(list)
+            .child(
+                div()
+                    .id(SharedString::from(format!("{}-body", self.page.id())))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .px_6()
+                    .py_4()
+                    .child(
+                        v_flex()
+                            .max_w(px(700.))
+                            .gap_3()
+                            .child(crate::ui::titled(
+                                div().text_base().font_semibold().child(self.page.label()),
+                                self.page.help(),
+                                cx,
+                            ))
+                            .child(body),
+                    ),
+            )
+    }
+}
+
+/// A row with a switch for `title`, which applies at once.
+fn switch_row(
+    id: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    help: impl Into<SharedString>,
+    on: bool,
+    change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let (id, title, help) = (id.into(), title.into(), help.into());
+    let switch = Switch::new(id)
+        .accessibility_label(title.clone())
+        .checked(on)
+        .on_click(change);
+    setting(title, help, switch, cx).into_any_element()
+}
+
+/// Where the fields of a setting go, below its line.
+fn fields() -> gpui_kit::Div {
+    v_flex().px_3().pb_3().gap_2()
 }
 
 /// What new transfers start with (also set with Save as default on a
-/// card). Applies at once and is kept on this PC; Save does not touch it.
+/// draft).
 fn render_defaults(cx: &Context<'_, SettingsPanel>) -> AnyElement {
+    use crate::copy_form::{Defaults, POLICIES, policy_help};
     let d = prefs::current(cx).defaults.unwrap_or_default();
-    let policy = gannet_api::copy::parse_conflict(&d.on_conflict).ok();
-    let selected = crate::copy_form::POLICIES
-        .iter()
-        .position(|(p, _)| Some(*p) == policy);
-    let check = |key: &'static str,
-                 text: &'static str,
-                 on: bool,
-                 set: fn(&mut crate::copy_form::Defaults, bool)| {
-        gpui_kit::component::checkbox::Checkbox::new(SharedString::from(format!(
-            "settings-default-{key}"
-        )))
-        .label(text)
-        .tooltip(crate::copy_form::option_help(key))
-        .checked(on)
-        .on_click(move |checked: &bool, _, cx| {
-            let on = *checked;
-            prefs::update(cx, |p| {
-                set(p.defaults.get_or_insert_with(Default::default), on)
+    let policy = gannet_api::copy::parse_conflict(&d.on_conflict).unwrap_or_default();
+    let chosen = POLICIES.iter().find(|(p, _)| *p == policy);
+    let policies =
+        Button::new("settings-default-policy")
+            .small()
+            .w(px(150.))
+            .dropdown_caret(true)
+            .label(chosen.map_or("", |(_, t)| t))
+            .dropdown_menu(move |menu, _, _| {
+                POLICIES.into_iter().fold(menu, |menu, (p, t)| {
+                    menu.item(PopupMenuItem::new(t).checked(p == policy).on_click(
+                        move |_, _, cx| {
+                            prefs::update(cx, |prefs| {
+                                prefs
+                                    .defaults
+                                    .get_or_insert_with(Default::default)
+                                    .on_conflict = p.name().to_owned();
+                            });
+                        },
+                    ))
+                })
             });
-        })
+    let row = |key: &'static str,
+               title: &'static str,
+               help: &'static str,
+               on: bool,
+               set: fn(&mut Defaults, bool)| {
+        let change = move |on: &bool, _: &mut Window, cx: &mut App| {
+            prefs::update(cx, |p| {
+                set(p.defaults.get_or_insert_with(Default::default), *on);
+            });
+        };
+        switch_row(
+            format!("settings-default-{key}"),
+            title,
+            help,
+            on,
+            change,
+            cx,
+        )
     };
+    let rows = [
+        setting("If files exist", policy_help(policy), policies, cx).into_any_element(),
+        row(
+            "verify",
+            "Read back",
+            "Read every copy from the target again and check it. Takes longer.",
+            d.verify,
+            |d, on| d.verify = on,
+        ),
+        row(
+            "hash",
+            "Compare by contents",
+            "Tell equal files by reading both, not by size and time. Takes longer.",
+            d.compare_hash,
+            |d, on| d.compare_hash = on,
+        ),
+        row(
+            "created",
+            "Keep created time",
+            "Modified times are always kept.",
+            d.keep_created,
+            |d, on| d.keep_created = on,
+        ),
+        row(
+            "attributes",
+            "Keep attributes",
+            "Read-only, hidden and others.",
+            d.keep_attributes,
+            |d, on| d.keep_attributes = on,
+        ),
+        row(
+            "resume",
+            "Auto-resume",
+            "Go on by itself after a restart.",
+            !d.no_auto_resume,
+            |d, on| d.no_auto_resume = !on,
+        ),
+        row(
+            "checksums",
+            "Save checksums",
+            "A list of checksums beside the files, once all are there.",
+            d.save_checksums,
+            |d, on| d.save_checksums = on,
+        ),
+    ];
     v_flex()
         .gap_2()
-        .child(section_title(
-            "New transfers",
-            "What a new transfer starts with; each can still change it. Save as default on \
-             one sets these too.",
-            cx,
-        ))
-        .child(div().text_xs().child("If files exist"))
-        .child(
-            RadioGroup::horizontal("settings-default-policy")
-                .children(crate::copy_form::POLICIES.into_iter().map(|(p, t)| {
-                    Radio::new(SharedString::from(format!(
-                        "settings-default-policy-{}",
-                        p.name()
-                    )))
-                    .label(t)
-                }))
-                .selected_index(selected)
-                .on_click(|ix, _, cx| {
-                    let p = crate::copy_form::POLICIES[*ix].0;
-                    prefs::update(cx, |prefs| {
-                        prefs
-                            .defaults
-                            .get_or_insert_with(Default::default)
-                            .on_conflict = p.name().to_owned();
-                    });
-                }),
-        )
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap_x_4()
-                .gap_y_1()
-                .child(check("verify", "Read back", d.verify, |d, on| {
-                    d.verify = on
-                }))
-                .child(check(
-                    "hash",
-                    "Compare by contents",
-                    d.compare_hash,
-                    |d, on| d.compare_hash = on,
-                ))
-                .child(check(
-                    "created",
-                    "Keep created time",
-                    d.keep_created,
-                    |d, on| d.keep_created = on,
-                ))
-                .child(check(
-                    "attributes",
-                    "Keep attributes",
-                    d.keep_attributes,
-                    |d, on| d.keep_attributes = on,
-                ))
-                .child(check(
-                    "resume",
-                    "Auto-resume",
-                    !d.no_auto_resume,
-                    |d, on| d.no_auto_resume = !on,
-                ))
-                .child(check(
-                    "checksums",
-                    "Save checksums when done",
-                    d.save_checksums,
-                    |d, on| d.save_checksums = on,
-                )),
-        )
+        .child(setting_list(rows, cx))
         .child(
             h_flex().child(
                 Button::new("settings-default-reset")
@@ -694,122 +896,127 @@ fn render_defaults(cx: &Context<'_, SettingsPanel>) -> AnyElement {
         .into_any_element()
 }
 
-/// The accent color. Applies at once and is kept on this PC, like the
-/// defaults above it.
-fn render_accent(cx: &Context<'_, SettingsPanel>) -> AnyElement {
-    let now = prefs::current(cx).accent;
-    v_flex()
-        .gap_2()
-        .child(section_title(
-            "Accent color",
-            "For what is selected or checked, the main buttons and progress. Green, amber \
-             and red keep their meaning.",
-            cx,
-        ))
+/// The accent color, and whether the speed graph glides. Both are kept on
+/// this PC.
+fn render_appearance(cx: &Context<'_, SettingsPanel>) -> AnyElement {
+    let now = prefs::current(cx);
+    let theme = cx.theme();
+    let swatches = Accent::ALL.map(|accent| {
+        let color = accent.swatch();
+        // A ring around the one chosen, and its name beside them.
+        div()
+            .p_0p5()
+            .rounded_full()
+            .border_2()
+            .border_color(if accent == now.accent {
+                theme.foreground
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .child(
+                crate::ui::filled(
+                    Button::new(SharedString::from(format!(
+                        "settings-accent-{}",
+                        accent.name()
+                    ))),
+                    color,
+                    cx,
+                )
+                .size(px(18.))
+                .rounded_full()
+                .toggled(accent == now.accent)
+                .tooltip(accent.label())
+                .on_click(move |_, window, cx| {
+                    prefs::update(cx, |p| p.accent = accent);
+                    crate::palette::apply(window, cx);
+                }),
+            )
+    });
+    let accents = h_flex()
+        .gap_1()
         .child(
-            h_flex()
-                .flex_wrap()
-                .gap_x_4()
-                .gap_y_1()
-                .children(Accent::ALL.map(|accent| {
-                    h_flex()
-                        .gap_1p5()
-                        .child(
-                            Radio::new(SharedString::from(format!(
-                                "settings-accent-{}",
-                                accent.name()
-                            )))
-                            .label(accent.label())
-                            .checked(accent == now)
-                            .on_click(move |_, window, cx| {
-                                prefs::update(cx, |p| p.accent = accent);
-                                crate::palette::apply(window, cx);
-                            }),
-                        )
-                        .child(div().size_3().flex_none().bg(accent.swatch()))
-                })),
+            div()
+                .mr_2()
+                .text_color(theme.muted_foreground)
+                .child(now.accent.label()),
         )
-        .into_any_element()
-}
-
-/// Whether the speed graph glides. Applies at once and is kept on this PC.
-fn render_graph(cx: &Context<'_, SettingsPanel>) -> AnyElement {
-    v_flex()
-        .gap_2()
-        .child(section_title(
-            "Speed graph",
-            "Turn Smooth off on a slow PC: the graph then moves in steps and takes less \
-             processing power.",
-            cx,
-        ))
-        .child(
-            gpui_kit::component::checkbox::Checkbox::new("settings-smooth-graph")
-                .label("Smooth")
-                .checked(!prefs::current(cx).no_smooth_graph)
-                .on_click(|on: &bool, _, cx| prefs::update(cx, |p| p.no_smooth_graph = !on)),
-        )
-        .into_any_element()
+        .children(swatches);
+    setting_list(
+        [
+            setting(
+                "Accent color",
+                "For what is selected, the main buttons and progress.",
+                accents,
+                cx,
+            )
+            .into_any_element(),
+            switch_row(
+                "settings-smooth-graph",
+                "Smooth speed graph",
+                "Turn it off on a slow PC: the graph then moves in steps and takes less \
+                 processing power.",
+                !now.no_smooth_graph,
+                |on, _, cx| prefs::update(cx, |p| p.no_smooth_graph = !on),
+                cx,
+            ),
+        ],
+        cx,
+    )
+    .into_any_element()
 }
 
 impl SettingsPanel {
-    /// What the agent does by itself, and its end. Applies at once.
+    /// What the agent does by itself, and its end.
     fn render_background(&self, cx: &Context<'_, Self>) -> AnyElement {
-        use gpui_kit::component::checkbox::Checkbox;
         // Windows starts and stops a service.
         let service = self.info.as_ref().map(|i| i.service.as_str());
         let service = service.filter(|s| !s.is_empty());
         let at_logon = service.is_none().then(|| {
-            Checkbox::new("settings-agent-logon")
-                .label(if cfg!(windows) {
-                    "Start when I log in to Windows"
-                } else {
-                    "Start when I log in"
-                })
-                .checked(crate::autostart::at_logon())
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
+            switch_row(
+                "settings-agent-logon",
+                "Start when I log in",
+                "So other PCs can reach this one without the window.",
+                crate::autostart::at_logon(),
+                cx.listener(|this, on: &bool, _, cx| {
                     let done = crate::autostart::set_at_logon(*on);
                     this.agent_error = done.err().map(|e| format!("Couldn't change this: {e}"));
                     cx.notify();
-                }))
+                }),
+                cx,
+            )
         });
         let awake = self.keep_awake.map(|on| {
-            Checkbox::new("settings-keep-awake")
-                .label("Keep this PC awake while files are copied")
+            const AWAKE: &str = "Keep this PC awake";
+            let switch = Switch::new("settings-keep-awake")
+                .accessibility_label(AWAKE)
                 .checked(on)
                 .disabled(self.asking_agent)
-                .on_click(cx.listener(|this, on: &bool, _, cx| this.set_keep_awake(*on, cx)))
+                .on_click(cx.listener(|this, on: &bool, _, cx| this.set_keep_awake(*on, cx)));
+            setting(AWAKE, "Only while files are copied.", switch, cx).into_any_element()
         });
-        let dim = cx.theme().muted_foreground;
-        let note = |text: String| div().text_xs().text_color(dim).child(text);
         let end = match service {
-            Some(name) => note(format!(
-                "It runs as the Windows service {name}, which Windows starts and stops."
-            ))
-            .into_any_element(),
-            None => h_flex()
-                .gap_2()
-                .child(
-                    Button::new("settings-quit")
-                        .small()
-                        .outline()
-                        .label(QUIT)
-                        .loading(self.asking_agent)
-                        .disabled(self.asking_agent)
-                        .on_click(cx.listener(|this, _, window, cx| this.quit(window, cx))),
-                )
-                .child(note(quit_note(shortcut_on())).flex_1().min_w_0())
-                .into_any_element(),
+            Some(name) => setting(
+                "Windows service",
+                format!("It runs as {name}, which Windows starts and stops."),
+                div(),
+                cx,
+            ),
+            None => setting(
+                QUIT,
+                quit_note(shortcut_on()),
+                Button::new("settings-quit")
+                    .small()
+                    .label(QUIT)
+                    .loading(self.asking_agent)
+                    .disabled(self.asking_agent)
+                    .on_click(cx.listener(|this, _, window, cx| this.quit(window, cx))),
+                cx,
+            ),
         };
+        let rows = at_logon.into_iter().chain(awake);
         v_flex()
             .gap_2()
-            .child(section_title(
-                "Background agent",
-                "It does the copying and answers other PCs, also while this window is closed.",
-                cx,
-            ))
-            .children(at_logon)
-            .children(awake)
-            .child(end)
+            .child(setting_list(rows.chain([end.into_any_element()]), cx))
             .when_some(self.agent_error.clone(), |this, e| {
                 this.child(self.error_line("settings-agent-error".into(), e.into(), cx))
             })
@@ -877,130 +1084,114 @@ impl SettingsPanel {
         .detach();
     }
 
-    /// gannet's entries in Explorer's context menu. Apply at once.
+    /// gannet's entries in Explorer's context menu, and the shortcut that
+    /// pastes.
     #[cfg(windows)]
-    fn render_menu(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+    fn render_windows(&self, cx: &Context<'_, Self>) -> AnyElement {
         use crate::explorer_menu::{COPY, PASTE};
         let entries = [
-            ("copy", COPY, "for files and folders"),
-            ("paste", PASTE, "for folders, drives and the space in them"),
+            (
+                "copy",
+                COPY,
+                "In the right-click menu of files and folders.",
+            ),
+            (
+                "paste",
+                PASTE,
+                "In the right-click menu of folders, drives and the space in them.",
+            ),
         ];
         let entries = entries.map(|(id, entry, place)| {
-            gpui_kit::component::checkbox::Checkbox::new(SharedString::from(format!(
-                "settings-menu-{id}"
-            )))
-            .label(format!("{} ({place})", entry.text))
-            .checked(entry.is_on())
-            .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                let done = crate::explorer_menu::set(&entry, *on);
-                this.menu_error = done.err().map(|e| format!("Couldn't change the menu: {e}"));
-                cx.notify();
-            }))
+            switch_row(
+                format!("settings-menu-{id}"),
+                entry.text,
+                place,
+                entry.is_on(),
+                cx.listener(move |this, on: &bool, _, cx| {
+                    let done = crate::explorer_menu::set(&entry, *on);
+                    this.menu_error = done.err().map(|e| format!("Couldn't change the menu: {e}"));
+                    cx.notify();
+                }),
+                cx,
+            )
         });
-        Some(
-            v_flex()
-                .gap_2()
-                .child(section_title(
-                    "Right-click menu",
-                    "What gannet adds to the menu of Explorer and of other file managers that \
-                     show the same entries. Windows 11 has them under Show more options.",
-                    cx,
-                ))
-                .children(entries)
-                .when_some(self.menu_error.clone(), |this, e| {
-                    this.child(self.error_line("settings-menu-error".into(), e.into(), cx))
-                })
-                .into_any_element(),
-        )
+        v_flex()
+            .gap_2()
+            .child(setting_list(
+                entries.into_iter().chain([self.render_paste(cx)]),
+                cx,
+            ))
+            .when_some(self.menu_error.clone(), |this, e| {
+                this.child(self.error_line("settings-menu-error".into(), e.into(), cx))
+            })
+            .when_some(self.paste_error.clone(), |this, e| {
+                this.child(self.error_line("settings-paste-error".into(), e.into(), cx))
+            })
+            .into_any_element()
     }
 
-    /// Only on Windows so far.
+    /// The page is not listed elsewhere.
     #[cfg(not(windows))]
-    fn render_menu(&self, _: &Context<'_, Self>) -> Option<AnyElement> {
-        None
+    fn render_windows(&self, _: &Context<'_, Self>) -> AnyElement {
+        div().into_any_element()
     }
 
-    /// The shortcut that pastes with gannet. Applies at once.
+    /// The shortcut that pastes with gannet: a switch, and its keys.
     #[cfg(windows)]
-    fn render_paste(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let keys = prefs::current(cx).paste_keys.unwrap_or_default();
+    fn render_paste(&self, cx: &Context<'_, Self>) -> AnyElement {
+        const TITLE: &str = "Paste with a shortcut";
+        if self.choosing_keys.is_some() {
+            let cancel = Button::new("settings-paste-cancel")
+                .small()
+                .label("Cancel")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.leave();
+                    cx.notify();
+                }));
+            // Windows gives a press of taken keys only to that program.
+            let help = "Press the new keys. Esc keeps the ones before. If nothing happens, \
+                        another program has taken these keys.";
+            return setting(TITLE, help, cancel, cx).into_any_element();
+        }
+        let own = prefs::current(cx).paste_keys;
         let usual = crate::shortcut::Shortcut::default();
+        let keys = own.clone().unwrap_or_default();
         let help = format!(
             "Copy files with Ctrl+C as usual, then press {keys} in Explorer or Arke: gannet \
              copies them into the open folder. Ctrl+V stays as it is."
         );
-        // Four keys held make a long label.
-        let row = h_flex().flex_wrap().gap_x_3().gap_y_1().items_center();
-        let row = if self.choosing_keys.is_some() {
-            row.child(
-                div()
-                    .text_sm()
-                    .child("Press the new keys. Esc keeps the ones before."),
-            )
-            .child(
-                Button::new("settings-paste-cancel")
-                    .small()
-                    .outline()
-                    .label("Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.choosing_keys = None;
-                        this.paste_error = None;
-                        cx.notify();
-                    })),
-            )
-        } else {
-            let to_usual = usual.clone();
-            row.child(
-                gpui_kit::component::checkbox::Checkbox::new("settings-paste-key")
-                    .label(format!("{keys} pastes with gannet"))
-                    .checked(crate::paste::key_on())
-                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                        this.paste_error = crate::paste::set_key(*on, &keys).err();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("settings-paste-change")
-                    .small()
-                    .outline()
-                    .label("Change keys…")
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_keys(cx))),
-            )
-            .when(prefs::current(cx).paste_keys.is_some(), |row| {
-                row.child(
+        let label = keys.to_string();
+        let control = h_flex()
+            .gap_2()
+            .when(own.is_some(), |this| {
+                this.child(
                     Button::new("settings-paste-usual")
                         .small()
                         .ghost()
                         .label(format!("Back to {usual}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.paste_error = crate::paste::change_keys(&to_usual, cx).err();
+                            this.paste_error = crate::paste::change_keys(&usual, cx).err();
                             cx.notify();
                         })),
                 )
             })
-        };
-        Some(
-            v_flex()
-                .gap_2()
-                .child(section_title("Paste with gannet", &help, cx))
-                .child(row)
-                .when(
-                    self.choosing_keys.is_some() && self.paste_error.is_none(),
-                    |this| {
-                        // Windows gives a press of such keys only to that program.
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("If nothing happens, another program has taken these keys."),
-                        )
-                    },
-                )
-                .when_some(self.paste_error.clone(), |this, e| {
-                    this.child(self.error_line("settings-paste-error".into(), e.into(), cx))
-                })
-                .into_any_element(),
-        )
+            .child(
+                Button::new("settings-paste-change")
+                    .small()
+                    .label(label)
+                    .tooltip("Change these keys")
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_keys(cx))),
+            )
+            .child(
+                Switch::new("settings-paste-key")
+                    .accessibility_label(TITLE)
+                    .checked(crate::paste::key_on())
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.paste_error = crate::paste::set_key(*on, &keys).err();
+                        cx.notify();
+                    })),
+            );
+        setting(TITLE, help, control, cx).into_any_element()
     }
 
     /// Take the next keys pressed in the window as the shortcut, before
@@ -1009,16 +1200,10 @@ impl SettingsPanel {
     fn choose_keys(&mut self, cx: &mut Context<'_, Self>) {
         self.paste_error = None;
         let this = cx.weak_entity();
-        self.choosing_keys = Some(cx.intercept_keystrokes(move |event, window, cx| {
+        self.choosing_keys = Some(cx.intercept_keystrokes(move |event, _, cx| {
             let keys = event.keystroke.clone();
-            let shown = window.has_active_sheet(cx);
             let _ = this.update(cx, |this, cx| {
                 if this.choosing_keys.is_none() {
-                    return;
-                }
-                if !shown {
-                    // Settings was closed meanwhile.
-                    this.choosing_keys = None;
                     return;
                 }
                 cx.stop_propagation();
@@ -1037,12 +1222,6 @@ impl SettingsPanel {
             });
         }));
         cx.notify();
-    }
-
-    /// Only on Windows so far.
-    #[cfg(not(windows))]
-    fn render_paste(&self, _: &Context<'_, Self>) -> Option<AnyElement> {
-        None
     }
 }
 
@@ -1071,12 +1250,6 @@ fn quit_note(shortcut: bool) -> String {
         text += " The shortcut that pastes stays on and starts the agent when you use it.";
     }
     text
-}
-
-/// Open the Settings sheet with the listen address unfolded.
-pub fn open_network(panel: &Entity<SettingsPanel>, window: &mut Window, cx: &mut App) {
-    open(panel, window, cx);
-    panel.update(cx, |p, cx| p.open_network(cx));
 }
 
 /// "Port 7700 · all networks": where `listen` lets other PCs in.
@@ -1138,111 +1311,6 @@ fn user_input(text: &str, window: &mut Window, cx: &mut Context<'_, SettingsPane
         input,
         _subscription: sub,
     }
-}
-
-fn section_title(title: &str, help: &str, cx: &Context<'_, SettingsPanel>) -> AnyElement {
-    v_flex()
-        .gap_0p5()
-        .child(div().text_sm().font_semibold().child(title.to_owned()))
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(help.to_owned()),
-        )
-        .into_any_element()
-}
-
-/// The sheet's pinned footer: Close and Save, following the panel.
-pub struct SettingsActions {
-    panel: Entity<SettingsPanel>,
-    _observe: Subscription,
-}
-
-impl std::fmt::Debug for SettingsActions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SettingsActions").finish_non_exhaustive()
-    }
-}
-
-impl SettingsActions {
-    fn new(panel: Entity<SettingsPanel>, cx: &mut Context<'_, Self>) -> Self {
-        let observe = cx.observe(&panel, |_, _, cx| cx.notify());
-        Self {
-            panel,
-            _observe: observe,
-        }
-    }
-}
-
-impl Render for SettingsActions {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = self.panel.read(cx);
-        let (saving, blocked) = (p.is_saving(), p.is_loading() || p.load_error.is_some());
-        // Where the save stands, next to Save rather than at the end of the
-        // sheet.
-        let status = if p.has_unsaved_changes(cx) {
-            Some(("Unsaved changes", cx.theme().muted_foreground))
-        } else if p.saved().is_some_and(|s| s.restart_needed) {
-            Some(("Saved · restart the agent to apply", cx.theme().warning))
-        } else if p.saved().is_some() {
-            Some(("Saved", cx.theme().success))
-        } else {
-            None
-        };
-        let panel = self.panel.clone();
-        h_flex()
-            .w_full()
-            .justify_end()
-            .gap_2()
-            .child(
-                div()
-                    .id("settings-status")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .when_some(status, |this, (text, color)| {
-                        this.text_color(color).child(text)
-                    }),
-            )
-            .child(
-                Button::new("settings-close")
-                    .small()
-                    .label("Close")
-                    .on_click(|_, window, cx| window.close_sheet(cx)),
-            )
-            .child(
-                Button::new("settings-save")
-                    .small()
-                    .primary()
-                    .label("Save")
-                    .loading(saving)
-                    .disabled(saving || blocked)
-                    .on_click(move |_, window, cx| {
-                        panel.update(cx, |p, cx| p.save(window, cx));
-                    }),
-            )
-    }
-}
-
-/// Open the Settings sheet for `panel` (kept by the caller) and read the
-/// agent's settings into it.
-pub fn open(panel: &Entity<SettingsPanel>, window: &mut Window, cx: &mut App) {
-    panel.update(cx, |p, cx| {
-        p.network_open = false;
-        p.load(window, cx);
-    });
-    let actions = cx.new(|cx| SettingsActions::new(panel.clone(), cx));
-    let content = panel.clone();
-    window.open_sheet_at(Placement::Right, cx, move |sheet, _, _| {
-        sheet
-            .title("Settings")
-            .size(gpui_kit::rems(crate::SHEET_WIDTH))
-            .child(content.clone())
-            .footer(actions.clone())
-    });
 }
 
 #[cfg(test)]

@@ -108,7 +108,7 @@ cargo build --release -p gannet-gui -p gannet-agent -p gannet-cli
 ## Configuration
 
 Copies on one PC need no configuration. To send files to another PC, or to let it copy
-from yours, switch on **Visible on the network** in **Devices & Exports**, on both PCs
+from yours, switch on **Visible to other PCs** in **Devices**, on both PCs
 for sending. These copies are encrypted, which needs gannet 0.9.0 or newer on both PCs.
 
 A firewall must let TCP port 7700 through, and UDP port 5353 for the PCs to find each
@@ -218,7 +218,7 @@ checked at the start of every connection. This stops a PC that pretends to be an
 one. Without encryption, it does not stop someone who can read or change the traffic on
 your network.
 
-**Who can read along.** The **Encryption** switch in Devices & Exports sends everything
+**Who can read along.** The **Encryption** switch in Devices sends everything
 between PCs through TLS 1.3. It is on by default. When one of two PCs has it on, copies
 between them are encrypted, and that PC refuses any other connection. A PC with gannet
 0.8.0 or older therefore can't connect to it. When the two PCs trust each other, nobody on
