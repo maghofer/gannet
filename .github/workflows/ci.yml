@@ -1,9 +1,17 @@
 name: CI
 
+# Nothing in the build or the tests uses the texts and their pictures, so a
+# change to nothing else runs no checks.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/images/**'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/images/**'
 
 env:
   CARGO_TERM_COLOR: always
