@@ -22,6 +22,9 @@ backup program.
 
 - **Verifies every file.** Each file is hashed at the source and again on arrival. It
   gets its real name only when both hashes match.
+- **Lists files that failed.** If a file doesn't pass the check, the rest is still copied.
+  gannet names each failed file with the reason, and **Retry failed** copies only those
+  again.
 - **Continues after an interruption.** After a lost connection, a crash or a restart,
   gannet carries on where it stopped, also in the middle of a file.
 - **Copies to several targets at once.** The source is read only once, and every target

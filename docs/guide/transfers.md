@@ -6,8 +6,8 @@ The **Transfers** tab has a row for each transfer. Below the table is the one yo
 selected, with its speed, files and log.
 
 **On this page:** [Pause, cancel and delete](#pause-cancel-and-delete) · [After an
-interruption](#after-an-interruption) · [What the lower part
-shows](#what-the-lower-part-shows) · [Transfers to several
+interruption](#after-an-interruption) · [If files fail](#if-files-fail) · [What the lower
+part shows](#what-the-lower-part-shows) · [Transfers to several
 targets](#transfers-to-several-targets) · [Notices](#notices) · [Keys](#keys)
 
 ![The gannet window with a running copy and two finished ones](../images/window.png)
@@ -38,6 +38,17 @@ makes about every 10 seconds.
 You can also run the same copy again at any time. Files that are done are skipped, and
 files that are missing at the target are copied again. What happens to files that were
 changed there is your choice under [If files exist](copying.md#if-files-exist).
+
+## If files fail
+
+A file that can't be copied or doesn't pass the check doesn't stop the others. When the
+copy has ended, **Details** names each failed file with the reason, such as "hash
+mismatch".
+
+- **Retry failed** copies only these files again. In the terminal, it is
+  `gannet resume ID`.
+- A damaged file is deleted, so it never stays at the target under its real name.
+- If the same files fail again and again, a disk, a cable or the network may be faulty.
 
 ## What the lower part shows
 
