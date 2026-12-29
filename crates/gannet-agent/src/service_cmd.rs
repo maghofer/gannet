@@ -1,4 +1,5 @@
-//! `gannet-agent service …`: the agent as a Windows service.
+//! `gannet-agent service …` on Windows: the agent as a Windows service. For
+//! Linux and macOS, see `service_unix`.
 //!
 //! `install` registers the service with the agent options given, as the
 //! installing user (asking for the password), another user or SYSTEM;
@@ -83,25 +84,14 @@ pub struct Who {
 }
 
 /// The state folder a service uses unless told otherwise.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn default_service_state_dir() -> PathBuf {
     std::env::var_os("ProgramData")
         .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
         .join("gannet")
 }
 
-#[cfg(windows)]
 pub use windows::run;
 
-#[cfg(not(windows))]
-pub fn run(_: ServiceCmd) -> anyhow::Result<()> {
-    anyhow::bail!(
-        "`gannet-agent service` is for Windows; on Linux install the systemd unit, on a Mac \
-         the launchd file (both in contrib, see docs/guide.md)"
-    )
-}
-
-#[cfg(windows)]
 mod windows {
     use std::fs::File;
     use std::io::Write as _;

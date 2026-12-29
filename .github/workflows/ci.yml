@@ -41,9 +41,9 @@ jobs:
           # The pipe access test creates a temporary local account (runners
           # are administrators); it is skipped without this.
           GANNET_ACL_TEST: ${{ matrix.os == 'windows-latest' && '1' || '' }}
-          # The service test installs, starts, stops and removes a real
-          # Windows service.
-          GANNET_SERVICE_TEST: ${{ matrix.os == 'windows-latest' && '1' || '' }}
+          # The service tests install, start, stop and remove gannet for real:
+          # as a Windows service, with systemd and with launchd.
+          GANNET_SERVICE_TEST: '1'
           # This one can hang Microsoft Defender, which only a restart of
           # Windows ends.
           GANNET_KILL_TWO_TEST: ${{ matrix.os == 'windows-latest' && '1' || '' }}
