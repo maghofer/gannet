@@ -13,8 +13,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
+use crate::tarball::output;
 use crate::{Installed, Installer, Progress, Release};
 
 /// What an AppImage sets for the program in it, which is not for the next.
@@ -77,6 +77,7 @@ impl Installer for AppImage {
         release.fetch(&name, &file, progress)?;
         // Better to learn now than from a window that does not open.
         let runs = fs::set_permissions(&file, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())
             .and_then(|()| says_its_version(&file));
         let why = match runs {
             Ok(said) if said.contains(&release.version.to_string()) => return Ok(file),
@@ -112,20 +113,10 @@ impl Installer for AppImage {
 }
 
 /// What the AppImage `file` answers to `gannet --version`.
-fn says_its_version(file: &Path) -> io::Result<String> {
-    let mut tries = 0;
-    let output = loop {
-        match command(file).args(["gannet", "--version"]).output() {
-            // Another program started at this moment holds it open, until it
-            // gets going itself.
-            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            output => break output?,
-        }
-    };
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+fn says_its_version(file: &Path) -> Result<String, String> {
+    let mut version = command(file);
+    version.args(["gannet", "--version"]);
+    output(version)
 }
 
 fn command(file: &Path) -> Command {
@@ -139,6 +130,8 @@ fn command(file: &Path) -> Command {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use sha2::{Digest as _, Sha256};
 
     use super::*;

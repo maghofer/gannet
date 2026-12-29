@@ -253,6 +253,9 @@ account) or as an AppImage. It accepts only a download whose checksum is in the 
 list, signed with gannet's own key, and it does not interrupt a copy. Any other gannet
 shows a link to the download instead.
 
+On a Linux PC or Mac without a screen, `gannet update` does the same, if gannet was set up with
+`gannet-agent service install`. Running copies stop briefly and then continue.
+
 ## License
 
 [Apache 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

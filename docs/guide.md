@@ -381,7 +381,8 @@ nothing in it but the name "gannet". GitHub sees the address it comes from, as w
 version shows as a line below the title bar with a link to its page; closed, it
 stays away until there is another one. A failed look says nothing and is
 repeated half an hour later. **Settings** has the switch, and **Check now**, which also says
-why a look failed. `gannet` and the agent never look.
+why a look failed. The agent never looks, and `gannet` only when you run
+[`gannet update`](#linux).
 
 **Update**, in that line and in Settings, downloads the new version while copies
 go on, checks it, and installs it:
@@ -394,6 +395,8 @@ go on, checks it, and installs it:
   links and menu entries go on working. The window closes and opens again at
   once: copies run in the agent, which the new window replaces when nothing is
   copied any more. A new version that does not start on this system replaces nothing.
+- **A Linux PC or Mac without a screen**, set up with `gannet-agent service install`: run
+  `gannet update` there ([details](#linux)).
 - **Anything else** gets a link to the download: the `.zip` and `.tar.gz`, macOS,
   an installation for all users, an agent that runs as a Windows service, and an
   AppImage in a folder that is read-only.
@@ -612,8 +615,12 @@ systemd, which most distributions use.
   another one, or change it later with `gannet receive-folder PATH`. `--listen 0.0.0.0:7711`
   changes the port.
 - Settings that are there stay. A PC that was made invisible stays so.
-- To update gannet, unpack the new version and run the same command there. Copies that run
-  stop and go on by themselves.
+- `gannet update` downloads the newest version, checks it as [the window
+  does](#settings-and-who-may-use-the-agent), and installs it. Copies that run stop and go on
+  by themselves, except those started with `--no-auto-resume`. `gannet update --check` only
+  says whether there is a newer version. gannet asks GitHub only when you run one of these.
+- Version 0.10.2 and older don't have that command yet, and a PC without internet access can't use
+  it. There, unpack the new version and run `./gannet-agent service install` in its folder.
 - `gannet-agent service status | stop | start | uninstall` do what they say. After a change to
   the settings file, use `stop` and `start`. Uninstalling keeps the programs, the settings and
   what was received.
@@ -701,7 +708,7 @@ The options, updates and the other `service` commands are the same as
 - To copy from or to external disks, network shares, Desktop, Documents or Downloads, add
   `/usr/local/bin/gannet-agent` in System Settings › Privacy & Security › Full Disk
   Access. macOS can't ask you for this while nobody is logged in. It may be needed again
-  after an update. That is also why accepted files don't go to Downloads here.
+  after an update, also one with `gannet update`. That is also why accepted files don't go to Downloads here.
 - From macOS 15 on, macOS may keep the agent from the local network without asking, because
   it runs as your account. This Mac then can't find or reach other PCs, or fetch what they
   send. Apple describes

@@ -78,6 +78,12 @@ fn it_is_installed_updated_and_uninstalled() {
     assert!(text.contains("Rack 7"), "{text}");
     assert_eq!(Settings::load(&settings).unwrap(), own);
 
+    // Only the installed one updates itself; this is not where it was put.
+    let refused = service(agent, &["update"]);
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{why}");
+    assert!(why.contains("gannet-agent service install"), "{why}");
+
     ok(agent, &["uninstall"]);
     assert!(ok(agent, &["status"]).contains("not installed"));
     assert!(!service(agent, &["start"]).status.success());
