@@ -212,6 +212,24 @@ pub fn online_dot(online: bool, cx: &App) -> impl IntoElement + use<> {
         .bg(if online { sem.done } else { sem.idle })
 }
 
+/// The height of [`failed_badge`].
+pub const BADGE_HEIGHT: f32 = 17.;
+
+/// `text` on red, for what failed: it stands out on the accent too, where
+/// text in red doesn't read.
+pub fn failed_badge(text: String, cx: &App) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded(px(3.))
+        .bg(crate::palette::semantic(cx).failed)
+        .text_color(cx.theme().danger_foreground)
+        .text_size(px(12.))
+        .line_height(px(BADGE_HEIGHT))
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .child(text)
+}
+
 /// A flat bar with `text` on it.
 pub fn bar(share: f32, text: String, color: Hsla, cx: &App) -> gpui_kit::Div {
     let sem = crate::palette::semantic(cx);

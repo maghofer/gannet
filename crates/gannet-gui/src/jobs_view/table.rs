@@ -361,9 +361,34 @@ pub fn mark(card: &Card, cx: &App) -> Icon {
     icon.with_size(px(13.)).flex_none().text_color(color)
 }
 
+/// "3 failed": what went wrong with an ended transfer, short enough to stand
+/// whole in a narrow column.
+fn problem(card: &Card) -> Option<String> {
+    let row = &card.row;
+    let bad = matches!(row.status, RowStatus::Failed | RowStatus::DoneWithErrors);
+    if !bad || card.is_left_out() {
+        return None;
+    }
+    if !card.targets.is_empty() {
+        let failed = card.targets.iter().filter(|t| problem(t).is_some());
+        return Some(match failed.count() {
+            1 => "1 target failed".to_owned(),
+            n => format!("{n} targets failed"),
+        });
+    }
+    let files = (card.job.as_ref())
+        .filter(|_| row.status == RowStatus::DoneWithErrors && !card.is_check())
+        .map(|job| job.failed.len() + job.flagged.len());
+    Some(match files {
+        Some(n) => format!("{} failed", thousands(n as u64)),
+        None => row.state.to_owned(),
+    })
+}
+
 /// How far it is: a bar with the share on it where the share says something,
-/// else the state in a word. `on_accent` is the color for text in a selected
-/// row; a bar there gets an outline, as its filled part has the row's color.
+/// else the state in a word, on red where something failed. `on_accent` is the
+/// color for text in a selected row; a bar there gets an outline, as its filled
+/// part has the row's color.
 pub(super) fn progress(card: &Card, on_accent: Option<Hsla>, cx: &App) -> AnyElement {
     let row = &card.row;
     let sem = crate::palette::semantic(cx);
@@ -398,6 +423,11 @@ pub(super) fn progress(card: &Card, on_accent: Option<Hsla>, cx: &App) -> AnyEle
             bar(format!("{} {percent}", row.state), sem.idle)
         }
         status => {
+            // The pane has it for each target.
+            let time = cards::ended_time(card, cx)
+                .filter(|_| card.targets.is_empty() || status == RowStatus::Done)
+                .map(|time| time.when_some(on_accent, |this, c| this.text_color(c)));
+            let line = h_flex().min_w_0().gap_1p5();
             let word = match status {
                 _ if !card.targets.is_empty() => &super::targets::word(&card.targets, row),
                 _ if card.is_left_out() => "Left out",
@@ -410,21 +440,21 @@ pub(super) fn progress(card: &Card, on_accent: Option<Hsla>, cx: &App) -> AnyEle
             let color = match status {
                 _ if card.is_left_out() => dim,
                 RowStatus::NeedsDecision | RowStatus::Waiting => sem.attention,
-                RowStatus::Failed | RowStatus::DoneWithErrors => sem.failed,
                 _ => dim,
             };
             let color = on_accent.unwrap_or(color);
-            h_flex()
-                .min_w_0()
-                .gap_1p5()
-                .child(div().truncate().text_color(color).child(word.to_owned()))
-                .children(
-                    // The pane has it for each target.
-                    cards::ended_time(card, cx)
-                        .filter(|_| card.targets.is_empty() || status == RowStatus::Done)
-                        .map(|time| time.when_some(on_accent, |this, c| this.text_color(c))),
-                )
-                .into_any_element()
+            match problem(card) {
+                // A time that does not fit beside it wraps out of sight.
+                Some(problem) => line
+                    .h(px(crate::ui::BADGE_HEIGHT))
+                    .flex_wrap()
+                    .content_start()
+                    .overflow_hidden()
+                    .child(crate::ui::failed_badge(problem, cx)),
+                None => line.child(div().truncate().text_color(color).child(word.to_owned())),
+            }
+            .children(time)
+            .into_any_element()
         }
     };
     div()
@@ -440,6 +470,35 @@ pub(super) fn progress(card: &Card, on_accent: Option<Hsla>, cx: &App) -> AnyEle
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Snapshot;
+    use gannet_api::v1::{CheckResult, FailedFile, JobState, JobStatus};
+
+    #[test]
+    fn a_row_says_in_short_what_failed() {
+        let said = |job: JobStatus| {
+            let mut s = Snapshot::default();
+            s.apply_list(vec![job]);
+            problem(&Card::of_job(s.rows().remove(0), &s))
+        };
+        let job = |state: JobState, failed: usize, flagged: usize| JobStatus {
+            state: state as i32,
+            files_total: 2000,
+            failed: vec![FailedFile::default(); failed],
+            flagged: vec![FailedFile::default(); flagged],
+            ..Default::default()
+        };
+        assert_eq!(said(job(JobState::Done, 0, 0)), None);
+        assert_eq!(said(job(JobState::Running, 3, 0)), None, "not ended yet");
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(said(job(JobState::Done, 3, 0)), some("3 failed"));
+        assert_eq!(said(job(JobState::Done, 1200, 34)), some("1,234 failed"));
+        assert_eq!(said(job(JobState::Failed, 0, 0)), some("Failed"));
+        let check = JobStatus {
+            check: Some(CheckResult::default()),
+            ..job(JobState::Done, 3, 0)
+        };
+        assert_eq!(said(check), some("Problems found"));
+    }
 
     #[test]
     fn the_columns_fill_the_window() {
