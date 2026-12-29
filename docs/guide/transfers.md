@@ -1,0 +1,87 @@
+# Following transfers
+
+[← Guide](../guide.md)
+
+The **Transfers** tab has a row for each transfer. Below the table is the one you
+selected, with its speed, files and log.
+
+**On this page:** [Pause, cancel and delete](#pause-cancel-and-delete) · [After an
+interruption](#after-an-interruption) · [What the lower part
+shows](#what-the-lower-part-shows) · [Transfers to several
+targets](#transfers-to-several-targets) · [Notices](#notices) · [Keys](#keys)
+
+![The gannet window with a running copy and two finished ones](../images/window.png)
+
+## Pause, cancel and delete
+
+| Button | Copied files | Unfinished files | Can go on later? |
+| --- | --- | --- | --- |
+| **Pause** | Stay | Stay | Yes, also in the middle of a large file |
+| **Cancel** | Stay | Deleted | Yes, but unfinished files start over |
+| **Delete** (from the list) | Stay | Deleted | No |
+
+- **Resume** continues a transfer that was paused, cancelled, interrupted or failed. It
+  copies only what is not verified yet.
+- An unfinished file is called `name.partial`. A file with its real name is always
+  complete.
+- **Clear finished** and **Clear all** empty the list. gannet asks first if a transfer
+  isn't finished. **Undo** brings the rows back for a few seconds.
+
+Copies on one PC to the same disk run one after another. The others wait as **Queued**.
+
+## After an interruption
+
+After a lost connection, a crash or a restart, the copy goes on by itself, unless you
+turned **Auto-resume** off. Large files continue from their last checkpoint, which gannet
+makes about every 10 seconds.
+
+You can also run the same copy again at any time. Files that are done are skipped, and
+files that are missing at the target are copied again. What happens to files that were
+changed there is your choice under [If files exist](copying.md#if-files-exist).
+
+## What the lower part shows
+
+- **Speed graph.** Its scale fits most of the copy. A short burst that was much faster
+  runs out of the top, and **peak** says how fast it was.
+- **Files.** Each file on its way has a bar. With **Read back** on, the bar turns green
+  while the file is read again. **Needs a look** shows only files with a problem.
+- **Log.** Says when each file was in place and how long it took. It groups the frames of
+  a sequence by the thousand, and other files after the first 30. Files that took 5
+  seconds or more always have a line of their own.
+
+## Transfers to several targets
+
+A transfer to [several targets](copying.md#several-targets) is one row, such as "3
+targets, 1 failed". It says **Verified** only once all targets are.
+
+The lower part lists the targets, each with its progress, speed, time and free space, and
+its own **Pause**, **Cancel** and **Resume**. Click a target to see its files, log and
+options.
+
+The buttons above the table are about all targets together. **Open folder** opens the
+selected one.
+
+## Notices
+
+gannet tells you when a copy has ended, also with a notice from the system while the
+window is not in front. This includes copies from and to other PCs.
+
+- Copies of one kind that run at the same time give one notice, after the last one.
+- There is no notice for a transfer you paused or cancelled, or while gannet still tries
+  to get a lost connection back.
+
+## Keys
+
+On a Mac, use Cmd in place of Ctrl.
+
+| Key | What it does |
+| --- | --- |
+| Ctrl+N | New transfer |
+| Ctrl+Enter | Start the transfer you are setting up |
+| Ctrl+click, Shift+click, Ctrl+A | Select several transfers |
+| Delete | Take the selected transfers out of the list |
+| Enter or double click | Open the lower part |
+| Escape | Close the lower part |
+| Ctrl+\ | Open or close the lower part |
+| Alt+Up, Alt+Down | Select another target of the transfer |
+| Ctrl+, | Settings |
