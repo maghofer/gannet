@@ -2,7 +2,7 @@
 //! What they share is read once; how it ended is settled for each job by
 //! itself, as soon as it is known.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use gannet_core::Error;
 use gannet_core::journal::Journal;
@@ -332,6 +332,21 @@ impl Copying {
                     let line = lock(&job.file_log).finished(f, Instant::now());
                     if let Some(line) = line {
                         job.note("info", line);
+                    }
+                }))
+            }),
+            on_set_aside: Some({
+                let (job, told) = (Arc::clone(job), AtomicUsize::new(0));
+                OnSetAside(Arc::new(move |path, why| {
+                    match told.fetch_add(1, Ordering::Relaxed) {
+                        n if n < TOLD => job.note(
+                            "warn",
+                            format!("{path} failed and is tried again at the end: {why}"),
+                        ),
+                        TOLD => {
+                            job.note("warn", "More files failed and are tried again at the end")
+                        }
+                        _ => {}
                     }
                 }))
             }),

@@ -22,9 +22,10 @@ backup program.
 
 - **Verifies every file.** Each file is hashed at the source and again on arrival. It
   gets its real name only when both hashes match.
-- **Lists files that failed.** If a file doesn't pass the check, the rest is still copied.
-  gannet names each failed file with the reason, and **Retry failed** copies only those
-  again.
+- **Tries failed files again.** If a file doesn't pass the check, the rest is still copied,
+  and gannet tries that file once more at the end. It names the files that needed a second
+  try, and those that failed twice, with the reason. **Retry failed** copies the failed
+  ones again.
 - **Continues after an interruption.** After a lost connection, a crash or a restart,
   gannet carries on where it stopped, also in the middle of a file.
 - **Copies to several targets at once.** The source is read only once, and every target
@@ -171,7 +172,7 @@ AppImage, put its file name in front: `./gannet-….AppImage gannet nearby`.
 2. **The receiver writes to a temporary file**, `name.partial`, and computes its own hash
    of the bytes that arrive.
 3. **Size and hash are compared.** If either differs, the temporary file is deleted and
-   the file is reported as failed.
+   the file is copied once more at the end. If it fails again, it is reported as failed.
 4. **With read back on** (`--verify`, or **Read back** in the window), the file is read
    from the target again and hashed a third time. This bypasses the PC's file cache where
    the platform allows it.

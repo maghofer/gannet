@@ -685,16 +685,18 @@ impl JobRow {
                     count(job.moved, "file", "files"),
                     human_bytes(job.bytes_total)
                 );
+                let again = second_try_text(job);
                 if kept == 0 {
-                    moved
+                    moved + &again
                 } else {
-                    format!("{moved} · {kept} left in place")
+                    format!("{moved} · {kept} left in place{again}")
                 }
             }
             RowStatus::Done => format!(
-                "{} · {} · Verified{}",
+                "{} · {} · Verified{}{}",
                 count(job.files_total, "file", "files"),
                 human_bytes(job.bytes_total),
+                second_try_text(job),
                 match list_error(job) {
                     Some(_) => " · no checksum list saved",
                     None => "",
@@ -1593,6 +1595,7 @@ pub fn detail_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
         ("Empty folders", job.empty_folders),
         ("Conflicts", job.conflicts.len() as u64),
         ("Failed", job.failed.len() as u64),
+        ("On the second try", job.second_try.len() as u64),
         ("Changed during the copy", job.flagged.len() as u64),
         ("Left out by filter", job.filtered),
         ("Left out at the source", job.sender_skipped),
@@ -1648,6 +1651,29 @@ pub fn source_notes(page: &PreviewPage) -> Vec<(&'static str, Notes, u64)> {
     .into_iter()
     .filter(|(_, _, total)| *total > 0)
     .collect()
+}
+
+/// `files` to paste elsewhere: a line each, with a tab before the reason, so
+/// that a spreadsheet has two columns.
+pub fn list_text(files: &[FailedFile]) -> String {
+    files
+        .iter()
+        .map(|f| {
+            let why = f.reason.replace(['\t', '\r', '\n'], " ");
+            format!("{}\t{why}\n", f.path)
+        })
+        .collect()
+}
+
+/// Title of the list of files that failed only at first.
+pub const SECOND_TRY: &str = "Copied and verified on the second try";
+
+/// " · 3 needed a second try", if any file did.
+fn second_try_text(job: &JobStatus) -> String {
+    match job.second_try.len() as u64 {
+        0 => String::new(),
+        n => format!(" · {} needed a second try", thousands(n)),
+    }
 }
 
 /// Titles of the lists of what a scan of the source found.
@@ -1953,6 +1979,25 @@ mod tests {
         assert_eq!(run(JobState::Running, 245_000), None);
         assert_eq!(run(JobState::Cancelled, 1), None, "it never ran");
         assert_eq!(duration(3_720_000), "1 h 02 min");
+    }
+
+    #[test]
+    fn files_that_needed_a_second_try_are_counted_beside_verified() {
+        let mut j = job(3, JobState::Done, 10_000, 8_000);
+        (j.files_total, j.bytes_total, j.verified) = (4, 10_000, 4);
+        let before = JobRow::new(&j, false);
+        j.second_try = vec![FailedFile::default(); 2];
+        let row = JobRow::new(&j, false);
+        assert_eq!(
+            row.progress,
+            "4 files · 10.0 KB · Verified · 2 needed a second try"
+        );
+        assert_eq!((row.status, row.state), (before.status, before.state));
+        let facts = detail_facts(&j);
+        assert!(
+            facts.contains(&("On the second try", "2".into())),
+            "{facts:?}"
+        );
     }
 
     #[test]

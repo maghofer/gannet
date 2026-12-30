@@ -26,7 +26,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, Context, EventEmitter, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClipboardItem, Context, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -347,7 +347,10 @@ impl JobDetail {
         }
         let look = self.job.as_ref().is_some_and(|j| {
             !is_running(j)
-                && !(j.conflicts.is_empty() && j.failed.is_empty() && j.flagged.is_empty())
+                && !(j.conflicts.is_empty()
+                    && j.failed.is_empty()
+                    && j.flagged.is_empty()
+                    && j.second_try.is_empty())
         });
         self.tab = if look {
             PanelTab::Status
@@ -447,13 +450,15 @@ impl JobDetail {
         self.files.scroll.set_offset(gpui_kit::Point::default());
     }
 
-    /// Files with a problem: a few by name, more of them as one line for
-    /// each reason, with the way to the Files tab, which lists them all.
+    /// Files to look into: a few by name, more of them as one line for each
+    /// reason. Copy list has them all, and so has the Files tab, if they need
+    /// a look (`in_files`).
     fn render_problems(
         &self,
         id: &'static str,
         title: &str,
         files: &[gannet_api::v1::FailedFile],
+        in_files: bool,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
         if files.is_empty() {
@@ -461,22 +466,39 @@ impl JobDetail {
         }
         let (lines, each) = crate::model::problem_lines(files);
         let title = format!("{title} ({})", crate::model::thousands(files.len() as u64));
+        // To look into them with other tools.
+        let list = crate::model::list_text(files);
+        let copy = Button::new(SharedString::from(format!("{id}-copy")))
+            .small()
+            .icon(IconName::Copy)
+            .label("Copy list")
+            .tooltip("Copy the paths, each with the reason")
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(list.clone()));
+            });
         Some(
             v_flex()
                 .id(id)
                 .gap_1()
-                .child(h_flex().pb_1().gap_2().child(title).when(!each, |this| {
-                    this.child(
-                        Button::new(SharedString::from(format!("{id}-in-files")))
-                            .small()
-                            .label("Show in Files")
-                            .tooltip("Every file that needs a look, with the reason")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.filter_files(true);
-                                this.set_tab(PanelTab::Files, cx);
-                            })),
-                    )
-                }))
+                .child(
+                    h_flex()
+                        .pb_1()
+                        .gap_2()
+                        .child(title)
+                        .when(in_files && !each, |this| {
+                            this.child(
+                                Button::new(SharedString::from(format!("{id}-in-files")))
+                                    .small()
+                                    .label("Show in Files")
+                                    .tooltip("Every file that needs a look, with the reason")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.filter_files(true);
+                                        this.set_tab(PanelTab::Files, cx);
+                                    })),
+                            )
+                        })
+                        .child(copy),
+                )
                 .children(lines.into_iter().map(|(path, why)| note_row(path, why, cx)))
                 .into_any_element(),
         )
@@ -1112,6 +1134,12 @@ impl Render for JobDetail {
                 .map(|f| (f.path.clone(), f.reason.clone()))
                 .collect()
         };
+        let second_try: Vec<_> = (job.second_try.iter())
+            .map(|f| gannet_api::v1::FailedFile {
+                path: f.path.clone(),
+                reason: format!("at first: {}", f.reason),
+            })
+            .collect();
         let renamed: Vec<_> = job
             .renamed
             .iter()
@@ -1142,8 +1170,21 @@ impl Render for JobDetail {
             })
             // What needs a decision or a look, first.
             .children(self.render_conflicts(&job, cx))
-            .children(self.render_problems("failed", "Failed", failed, cx))
-            .children(self.render_problems("flagged", "Changed during the copy", &job.flagged, cx))
+            .children(self.render_problems("failed", "Failed", failed, true, cx))
+            .children(self.render_problems(
+                "flagged",
+                "Changed during the copy",
+                &job.flagged,
+                true,
+                cx,
+            ))
+            .children(self.render_problems(
+                "second-try",
+                crate::model::SECOND_TRY,
+                &second_try,
+                false,
+                cx,
+            ))
             .children(self.render_first_files(
                 "left-out",
                 crate::model::LEFT_OUT,
