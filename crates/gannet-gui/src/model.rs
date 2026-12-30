@@ -1,7 +1,7 @@
 //! The window's view model: what the agent reported, turned into rows and
 //! labels. Pure data and formatting, no GPUI, so it is unit-tested directly.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub use gannet_api::text::{duration, human_bytes, thousands};
 use gannet_api::text::{in_line, ordinal};
@@ -1437,43 +1437,46 @@ pub fn start_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
 /// Most things copied together that Details names.
 const SOURCES_NAMED: usize = 8;
 
-/// Most files with a problem that Details names one by one, and most
-/// reasons it lists when there are more.
-const PROBLEMS_NAMED: usize = 8;
+/// Most reasons that Details lists for files with a problem.
+const REASONS_LISTED: usize = 8;
 
-/// The files with a problem as Details lists them, and whether that names
-/// each of them. A few are named with their reasons. Of more there is one
-/// line for each reason, the most frequent first, with a file as an example.
-pub fn problem_lines(files: &[FailedFile]) -> (Notes, bool) {
-    if files.len() <= PROBLEMS_NAMED {
-        let each = files.iter().map(|f| (f.path.clone(), f.reason.clone()));
-        return (each.collect(), true);
+/// How many of `files` have which reason, the most frequent first.
+pub fn reason_lines(files: &[FailedFile]) -> Notes {
+    let mut counts: HashMap<&str, (usize, u64)> = HashMap::new();
+    for (i, f) in files.iter().enumerate() {
+        counts.entry(&f.reason).or_insert((i, 0)).1 += 1;
     }
-    let mut groups: Vec<(&FailedFile, u64)> = Vec::new();
-    let mut at = HashMap::new();
-    for f in files {
-        let i = *at.entry(f.reason.as_str()).or_insert(groups.len());
-        match groups.get_mut(i) {
-            Some((_, n)) => *n += 1,
-            None => groups.push((f, 1)),
-        }
-    }
-    // Stable: equally frequent ones stay in the files' order.
-    groups.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    let rest: u64 = groups.iter().skip(PROBLEMS_NAMED).map(|(_, n)| n).sum();
-    let mut lines: Notes = (groups.iter().take(PROBLEMS_NAMED))
-        .map(|(f, n)| {
-            let files = match n - 1 {
-                0 => f.path.clone(),
-                more => format!("{} and {} more", f.path, thousands(more)),
-            };
-            (files, f.reason.clone())
-        })
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    // Equally frequent ones in the files' order.
+    counts.sort_by_key(|(_, (first, n))| (std::cmp::Reverse(*n), *first));
+    let rest: u64 = (counts.iter().skip(REASONS_LISTED))
+        .map(|(_, (_, n))| n)
+        .sum();
+    let mut lines: Notes = (counts.iter().take(REASONS_LISTED))
+        .map(|(reason, (_, n))| (files_text(*n), (*reason).to_owned()))
         .collect();
     if rest > 0 {
         lines.push((files_text(rest), "other reasons".to_owned()));
     }
-    (lines, false)
+    lines
+}
+
+/// How many files "Needs a look" lists, and whether any of them failed: those
+/// that failed, changed, wait for a decision or were kept; in a check, those
+/// that are not as they should be.
+pub fn needs_a_look(job: &JobStatus) -> (u64, bool) {
+    if let Some(c) = &job.check {
+        let bad = c.changed + c.missing + c.unreadable;
+        return (bad + c.not_checked, bad > 0);
+    }
+    let paths = (job.failed.iter().chain(&job.flagged))
+        .map(|f| &f.path)
+        .chain(&job.conflicts)
+        .chain(&job.kept);
+    let listed = paths.collect::<HashSet<_>>().len() as u64;
+    // They are named once the copy has ended; before, only counted.
+    let so_far = if is_running(job) { job.files_failed } else { 0 };
+    (listed.max(so_far), !job.failed.is_empty() || so_far > 0)
 }
 
 /// The detail pane's title and the line under it: the item the job
@@ -1732,13 +1735,9 @@ pub fn source_notes(page: &PreviewPage) -> Vec<(&'static str, Notes, u64)> {
 
 /// `files` to paste elsewhere: a line each, with a tab before the reason, so
 /// that a spreadsheet has two columns.
-pub fn list_text(files: &[FailedFile]) -> String {
+pub fn list_text<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     files
-        .iter()
-        .map(|f| {
-            let why = f.reason.replace(['\t', '\r', '\n'], " ");
-            format!("{}\t{why}\n", f.path)
-        })
+        .map(|(path, why)| format!("{path}\t{}\n", why.replace(['\t', '\r', '\n'], " ")))
         .collect()
 }
 
@@ -2558,43 +2557,66 @@ mod tests {
         assert!(names.starts_with("/0\n/1\n") && names.ends_with("/7\nand 2 more"));
     }
 
-    /// A few failed files are named; many are counted by reason.
     #[test]
-    fn many_failed_files_are_counted_by_reason() {
+    fn failed_files_are_counted_by_reason() {
         let bad = |n: usize, reason: &str| FailedFile {
             path: format!("f{n:04}"),
             reason: reason.to_owned(),
         };
-        let mut files: Vec<_> = (0..8).map(|n| bad(n, "read error")).collect();
-        let (lines, each) = problem_lines(&files);
-        assert!(each && lines.len() == 8);
-        assert_eq!(lines[7], ("f0007".to_owned(), "read error".to_owned()));
-
-        files.push(bad(8, "disk full"));
-        files.extend((9..1300).map(|n| bad(n, "hash mismatch")));
-        let (lines, each) = problem_lines(&files);
-        assert!(!each);
-        let lines: Vec<_> = lines
-            .iter()
-            .map(|(f, r)| (f.as_str(), r.as_str()))
-            .collect();
+        let lines = |files: &[FailedFile]| -> Vec<String> {
+            let lines = reason_lines(files).into_iter();
+            lines.map(|(n, why)| format!("{n}: {why}")).collect()
+        };
+        assert_eq!(lines(&[bad(0, "read error")]), ["1 file: read error"]);
+        let mut files = vec![bad(0, "read error"), bad(1, "disk full")];
+        files.extend((2..1300).map(|n| bad(n, "hash mismatch")));
         assert_eq!(
-            lines,
+            lines(&files),
             [
-                ("f0009 and 1,290 more", "hash mismatch"),
-                ("f0000 and 7 more", "read error"),
-                ("f0008", "disk full"),
+                "1,298 files: hash mismatch",
+                "1 file: read error",
+                "1 file: disk full"
             ]
         );
-
-        // Reasons that differ for each file do not make it long again.
+        // A reason for each file does not make it long.
         let files: Vec<_> = (0..100).map(|n| bad(n, &format!("error {n}"))).collect();
-        let (lines, _) = problem_lines(&files);
+        let lines = lines(&files);
         assert_eq!(lines.len(), 9);
         assert_eq!(
-            lines[8],
-            ("92 files".to_owned(), "other reasons".to_owned())
+            (&*lines[0], &*lines[8]),
+            ("1 file: error 0", "92 files: other reasons")
         );
+    }
+
+    #[test]
+    fn needs_a_look_counts_each_file_once() {
+        let bad = |path: &str| FailedFile {
+            path: path.into(),
+            reason: String::new(),
+        };
+        let mut j = job(3, JobState::Done, 0, 0);
+        assert_eq!(needs_a_look(&j), (0, false));
+        j.conflicts = vec!["a".into()];
+        j.kept = vec!["a".into(), "b".into()];
+        assert_eq!(needs_a_look(&j), (2, false));
+        j.failed = vec![bad("c")];
+        j.flagged = vec![bad("d")];
+        // One that failed and was copied after all.
+        j.second_try = vec![bad("e")];
+        assert_eq!(needs_a_look(&j), (4, true));
+
+        let mut j = job(3, JobState::Running, 0, 0);
+        j.files_failed = 5;
+        assert_eq!(needs_a_look(&j), (5, true), "not named yet");
+
+        j.check = Some(CheckResult {
+            ok: 10,
+            missing: 2,
+            not_checked: 1,
+            unlisted: 7,
+            ..Default::default()
+        });
+        assert_eq!(needs_a_look(&j), (3, true));
     }
 
     #[test]

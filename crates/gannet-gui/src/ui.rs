@@ -218,11 +218,16 @@ pub const BADGE_HEIGHT: f32 = 17.;
 /// `text` on red, for what failed: it stands out on the accent too, where
 /// text in red doesn't read.
 pub fn failed_badge(text: String, cx: &App) -> gpui_kit::Div {
+    badge(text, crate::palette::semantic(cx).failed, cx)
+}
+
+/// `text` on `color`, which is one that dark text reads on.
+pub fn badge(text: String, color: Hsla, cx: &App) -> gpui_kit::Div {
     div()
         .flex_none()
         .px_1p5()
         .rounded(px(3.))
-        .bg(crate::palette::semantic(cx).failed)
+        .bg(color)
         .text_color(cx.theme().danger_foreground)
         .text_size(px(12.))
         .line_height(px(BADGE_HEIGHT))
