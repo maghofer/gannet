@@ -5,10 +5,10 @@
 The **Transfers** tab has a row for each transfer. Below the table is the one you
 selected, with its speed, files and log.
 
-**On this page:** [Pause, cancel and delete](#pause-cancel-and-delete) · [After an
-interruption](#after-an-interruption) · [If files fail](#if-files-fail) · [What the lower
-part shows](#what-the-lower-part-shows) · [Transfers to several
-targets](#transfers-to-several-targets) · [Notices](#notices) · [Keys](#keys)
+**On this page:** [Pause, cancel and delete](#pause-cancel-and-delete) · [The
+queue](#the-queue) · [After an interruption](#after-an-interruption) · [If files
+fail](#if-files-fail) · [What the lower part shows](#what-the-lower-part-shows) · [Transfers
+to several targets](#transfers-to-several-targets) · [Notices](#notices) · [Keys](#keys)
 
 ![The gannet window with a running copy and two finished ones](../images/window.png)
 
@@ -27,7 +27,24 @@ targets](#transfers-to-several-targets) · [Notices](#notices) · [Keys](#keys)
 - **Clear finished** and **Clear all** empty the list. gannet asks first if a transfer
   isn't finished. **Undo** brings the rows back for a few seconds.
 
-Copies on one PC to the same disk run one after another. The others wait as **Queued**.
+## The queue
+
+Transfers on one PC that would slow each other down run one after another. The others wait
+as **Queued**:
+
+| Disk | What waits |
+| --- | --- |
+| Hard disk | Everything that uses it: copies from it, copies to it and checks |
+| SSD, share | Copies to it and checks. Several copies can read from it at once. |
+
+A queued transfer says what it waits for, such as "2nd in line for E:\".
+
+- **Start next** puts it before the others that wait. What runs goes on.
+- To let it start right away, also pause the one that runs. After **Resume**, that one is
+  last in line.
+
+On a Mac, and with some USB drives, gannet can't tell a hard disk from an SSD and treats it
+as an SSD.
 
 ## After an interruption
 

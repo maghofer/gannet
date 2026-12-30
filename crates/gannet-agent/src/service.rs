@@ -22,8 +22,9 @@ use gannet_api::v1::{
     GetAgentInfoRequest, GetSettingsRequest, JobRef, JobRefs, JobReport as ApiJobReport, JobState,
     JobStatus, LeftOut, ListDevicesRequest, ListJobsRequest, ListJobsResponse, ListPairingsRequest,
     ListTrustedRequest, PairTarget, Pairing as ApiPairing, PairingAnswer, PairingList,
-    PairingState, PauseJobResponse, RenamedFile, ResolveConflictsRequest, StartedJobs,
-    SubmitJobRequest, TrustedDevice as ApiTrusted, TrustedList, UpdateSettingsResponse, Visibility,
+    PairingState, PauseJobResponse, QueuePlace, RenamedFile, ResolveConflictsRequest,
+    StartNextResponse, StartedJobs, SubmitJobRequest, TrustedDevice as ApiTrusted, TrustedList,
+    UpdateSettingsResponse, Visibility,
 };
 use gannet_api::v1::{CheckFilesRequest, CheckPlan, CopyEnd as ApiCopyEnd, PlanCheckRequest};
 use gannet_api::v1::{
@@ -49,6 +50,7 @@ use crate::awake::{self, Awake};
 use crate::check::{self, CheckSpec, Checking, Manifest};
 use crate::checksums::{self, Copied, ListNote, SaveError};
 use crate::discovery::{self, Announcement, Discovery};
+use crate::disks::{self, Disk};
 use crate::drops::{Drops, OfferState, SentState};
 use crate::file_log::{FileLog, rate};
 use crate::history::{self, JobStart, PastJob};
@@ -596,17 +598,19 @@ struct Job {
     started: Mutex<Instant>,
     started_at: SystemTime,
     progress: Arc<Progress>,
-    /// The destination disk, for a local copy: one copy per disk runs at a
-    /// time, the others wait in submission order.
-    disk: Option<String>,
+    /// What it has to itself while it runs, for a copy on this PC or a check:
+    /// others that need one of these disks wait.
+    disks: Vec<Disk>,
     /// A local copy: what it reads, offered to it by [`LocalSource`].
     served: Option<Source>,
     /// A check of files, not a copy.
     check: Option<Checking>,
     /// The first files a check found something wrong with.
     check_failed: Mutex<Vec<FailedFile>>,
-    /// It waits in the queue for its disk.
+    /// It waits in the queue for its disks.
     queued: std::sync::atomic::AtomicBool,
+    /// Where in the queue, while it waits there.
+    place: Mutex<Option<QueuePlace>>,
     /// Pause was asked: the job ends as paused, not cancelled.
     pausing: std::sync::atomic::AtomicBool,
     /// A move, once its originals were dealt with.
@@ -964,6 +968,7 @@ impl Job {
             None if self.is_queued() => {
                 s.state = JobState::Queued as i32;
                 s.elapsed_ms = 0;
+                s.queue_place = lock(&self.place).clone();
             }
             None => {}
             Some(Outcome::Checked) => {
@@ -2319,12 +2324,20 @@ impl AgentService {
             started: Mutex::new(Instant::now()),
             started_at: SystemTime::now(),
             progress: Arc::new(Progress::default()),
-            disk: source.is_some().then(|| disk_of(&folder)),
+            disks: match &source {
+                Some(source) => {
+                    let mut disks = disks::used_by(&folder);
+                    disks.extend(disks::hard_disks_of(source.paths()));
+                    disks
+                }
+                None => Vec::new(),
+            },
             folder,
             served: source,
             check: None,
             check_failed: Mutex::default(),
             queued: Default::default(),
+            place: Mutex::default(),
             pausing: Default::default(),
             moved: Mutex::new(None),
             list: Mutex::new(None),
@@ -2420,11 +2433,12 @@ impl AgentService {
             started: Mutex::new(Instant::now()),
             started_at,
             progress: Arc::new(Progress::default()),
-            disk: Some(disk_of(&folder)),
+            disks: disks::used_by(&folder),
             served: None,
             check: Some(checking),
             check_failed: Mutex::default(),
             queued: Default::default(),
+            place: Mutex::default(),
             pausing: Default::default(),
             moved: Mutex::new(None),
             list: Mutex::new(None),
@@ -3172,30 +3186,6 @@ fn job_files(
     Ok(JobFiles { files, total })
 }
 
-/// Which disk `dest` is on, as far as can be told: the volume on Windows,
-/// the device on Unix, from the nearest folder that exists.
-fn disk_of(dest: &Path) -> String {
-    let mut p = dest;
-    while !p.exists() {
-        match p.parent() {
-            Some(parent) => p = parent,
-            None => break,
-        }
-    }
-    #[cfg(windows)]
-    if let Some(v) = gannet_sys::direct::volume_of(p) {
-        return v.to_lowercase();
-    }
-    #[cfg(unix)]
-    if let Ok(m) = std::fs::metadata(p) {
-        return format!("dev:{}", std::os::unix::fs::MetadataExt::dev(&m));
-    }
-    p.components()
-        .next()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-        .unwrap_or_default()
-}
-
 impl AgentService {
     /// Wait until a client asks the agent to stop (`Quit`).
     pub async fn quit_asked(&self) {
@@ -3502,6 +3492,17 @@ impl Agent for AgentService {
             job.progress.cancel();
         }
         Ok(Response::new(CancelJobResponse {}))
+    }
+
+    async fn start_next(
+        &self,
+        req: Request<JobRefs>,
+    ) -> Result<Response<StartNextResponse>, Status> {
+        let ids = req.into_inner().ids;
+        if !self.inner.start_next(&ids) {
+            return Err(Status::failed_precondition("it does not wait in the queue"));
+        }
+        Ok(Response::new(StartNextResponse {}))
     }
 
     async fn list_job_files(

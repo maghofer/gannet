@@ -47,6 +47,8 @@ struct FakeAgent {
     /// Jobs paused, and resumed.
     paused: Arc<Mutex<Vec<u64>>>,
     resumed: Arc<Mutex<Vec<u64>>>,
+    /// Queued jobs put first.
+    put_first: Arc<Mutex<Vec<u64>>>,
     /// Files and folders sent to other PCs.
     sends: Arc<Mutex<Vec<gannet_api::v1::SendDropRequest>>>,
     /// Outbound copies stopped.
@@ -428,6 +430,14 @@ impl Agent for FakeAgent {
     ) -> Result<Response<gannet_api::v1::PauseJobResponse>, Status> {
         self.paused.lock().unwrap().push(r.into_inner().id);
         Ok(Response::new(gannet_api::v1::PauseJobResponse {}))
+    }
+
+    async fn start_next(
+        &self,
+        r: Request<JobRefs>,
+    ) -> Result<Response<gannet_api::v1::StartNextResponse>, Status> {
+        self.put_first.lock().unwrap().extend(r.into_inner().ids);
+        Ok(Response::new(gannet_api::v1::StartNextResponse {}))
     }
 
     async fn resume_job(&self, r: Request<JobRef>) -> Result<Response<JobRef>, Status> {
@@ -1161,6 +1171,51 @@ async fn a_copy_that_waits_is_stopped_or_cancelled(cx: &mut TestAppContext) {
     click_label(cx, handle, "Cancel transfer");
     wait_until(cx, "the cancel to reach the agent", |_| {
         *agent.cancelled.lock().unwrap() == [31]
+    });
+}
+
+/// Of the copies that wait, those behind others can be put first; one to
+/// several targets with all of them.
+#[gpui_kit::test]
+async fn a_queued_copy_is_started_next(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "start-next", RecentPeers::default()).await;
+    let queued = |id, place, ahead| {
+        let mut job = target_job(id, place, JobState::Queued);
+        job.queue_place = Some(gannet_api::v1::QueuePlace {
+            disk: r"E:\".into(),
+            ahead,
+        });
+        job
+    };
+    let mut first = queued(31, 0, 0);
+    first.request = None;
+    let mut second = queued(32, 0, 1);
+    second.request = None;
+    let several = [queued(33, 0, 2), queued(34, 1, 2)];
+    agent.more.lock().unwrap().extend([first, second]);
+    agent.more.lock().unwrap().extend(several);
+    pump(cx, &view, |v| v.has_jobs());
+    let open_row = |cx: &mut TestAppContext, id: u64, says: &str| {
+        let stats = format!("job-stats-{id}");
+        wait_until(cx, says, |cx| {
+            cx.update_window(handle, |_, window, cx| {
+                view.update(cx, |v, cx| v.open_detail(id, window, cx));
+            })
+            .unwrap();
+            shown(cx, handle, &stats) && label_of(cx, handle, &stats) == says
+        });
+    };
+    open_row(cx, 31, r"Next in line for E:\");
+    assert!(!shown(cx, handle, "start-next-31"));
+    open_row(cx, 32, r"2nd in line for E:\");
+    click(cx, handle, "start-next-32");
+    wait_until(cx, "it to reach the agent", |_| {
+        *agent.put_first.lock().unwrap() == [32]
+    });
+    open_row(cx, 33, r"3rd in line for E:\");
+    click(cx, handle, "start-next-33");
+    wait_until(cx, "the target to reach the agent", |_| {
+        agent.put_first.lock().unwrap().contains(&33)
     });
 }
 

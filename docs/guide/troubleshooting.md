@@ -89,7 +89,7 @@ work:
 | "This account may not use the agent" | The agent runs as another account. An administrator can [let yours in](settings.md#who-may-use-gannet). |
 | A target says it "sets the pace" | It is the slowest target, and the others wait for it. |
 | A file is still called `.partial` | It is not finished. [Resume](transfers.md#pause-cancel-and-delete) the transfer. |
-| A transfer stays **Queued** | It waits for another one on the same disk. |
+| A transfer stays **Queued** | It waits for another one that uses the same disk. **Start next** moves it up in [the queue](transfers.md#the-queue). |
 | The agent doesn't start after a change to `allowed_users` | A name in the list [doesn't exist](settings.md#who-may-use-gannet). |
 
 ## Find the log

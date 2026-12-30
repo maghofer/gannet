@@ -18,6 +18,7 @@ pub mod clipboard;
 pub mod context_menu;
 pub mod direct;
 pub mod firewall;
+pub mod hard_disks;
 #[cfg(all(windows, feature = "paste"))]
 mod hidden_window;
 #[cfg(target_os = "linux")]

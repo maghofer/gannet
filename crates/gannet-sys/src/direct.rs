@@ -111,6 +111,12 @@ pub fn has_seek_penalty(path: &Path) -> Option<bool> {
     }
 }
 
+/// The same for an open volume or disk.
+#[cfg(windows)]
+pub(crate) fn seek_penalty(device: &File) -> Option<bool> {
+    sys::seek_penalty(device)
+}
+
 /// Free and total bytes of the disk holding `path` (or, if it does not
 /// exist yet, its nearest existing parent): free is what this account may
 /// still write.
@@ -581,12 +587,6 @@ mod sys {
     }
 
     pub fn has_seek_penalty(path: &Path) -> Option<bool> {
-        use std::os::windows::io::AsRawHandle as _;
-        use windows_sys::Win32::System::IO::DeviceIoControl;
-        use windows_sys::Win32::System::Ioctl::{
-            DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
-            STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
-        };
         let root = volume_of(path).ok()?;
         let letter = root.trim_start_matches(r"\\?\").trim_end_matches('\\');
         if letter.len() != 2 || !letter.ends_with(':') {
@@ -597,6 +597,16 @@ mod sys {
             .access_mode(0)
             .open(format!(r"\\.\{letter}"))
             .ok()?;
+        seek_penalty(&volume)
+    }
+
+    pub fn seek_penalty(device: &File) -> Option<bool> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        use windows_sys::Win32::System::Ioctl::{
+            DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+            STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+        };
         let query = STORAGE_PROPERTY_QUERY {
             PropertyId: StorageDeviceSeekPenaltyProperty,
             QueryType: PropertyStandardQuery,
@@ -605,11 +615,11 @@ mod sys {
         let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
         let size = std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32;
         let mut written = 0u32;
-        // SAFETY: `volume` is open for the whole call; the pointers are to
+        // SAFETY: `device` is open for the whole call; the pointers are to
         // `query` and `answer` with their sizes, and `written` is writable.
         let ok = unsafe {
             DeviceIoControl(
-                volume.as_raw_handle(),
+                device.as_raw_handle(),
                 IOCTL_STORAGE_QUERY_PROPERTY,
                 std::ptr::from_ref(&query).cast(),
                 std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
