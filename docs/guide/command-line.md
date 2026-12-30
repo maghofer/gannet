@@ -47,6 +47,7 @@ A folder arrives under its own name. Running the same copy again resumes it.
 | `gannet jobs` | List the jobs |
 | `gannet watch ID` | Follow a job until it ends |
 | `gannet pause ID` | Pause a job |
+| `gannet start-next ID` | Let a job that waits [in the queue](transfers.md#the-queue) start before the others |
 | `gannet resume ID…` | Continue one or more jobs |
 | `gannet cancel ID` | Stop a job and delete its unfinished files |
 | `gannet resolve ID` | [Decide about existing files](#decide-about-existing-files) |

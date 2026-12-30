@@ -2,7 +2,7 @@
 //! targets that are folders or simulated disks that fail, fill up, hang,
 //! disappear or lose power.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::net::TcpListener;
@@ -110,9 +110,11 @@ type MakeError = fn() -> io::Error;
 /// How a target misbehaves.
 #[derive(Default)]
 struct Fault {
-    /// Files (by the start of their path) that cannot be written, and the
+    /// Files (by a part of their path) that cannot be written, and the
     /// error.
     bad: Option<(&'static str, MakeError)>,
+    /// Those can be written from the second time on.
+    heals: Option<Mutex<HashSet<String>>>,
     /// Writing hangs while set.
     hang: AtomicBool,
     /// How long each write takes.
@@ -168,10 +170,13 @@ impl FaultySink {
         Box::new(FaultyWriter {
             inner,
             fault: Arc::clone(&self.fault),
-            bad: self
-                .fault
-                .bad
-                .and_then(|(path, e)| rel.starts_with(path).then_some(e)),
+            bad: (self.fault.bad)
+                .filter(|(path, _)| rel.contains(path))
+                .filter(|_| {
+                    let seen = self.fault.heals.as_ref();
+                    seen.is_none_or(|s| s.lock().unwrap().insert(rel.to_owned()))
+                })
+                .map(|(_, e)| e),
         })
     }
 }
@@ -437,13 +442,10 @@ fn a_damaged_partial_fails_only_there() {
     data[100] ^= 1;
     fs::write(&partial, data).unwrap();
     let r = run(&src, &mut [&mut a, &mut b], &config());
-    assert_eq!(r[0].as_ref().unwrap().failed.len(), 1);
-    assert_eq!(r[1].as_ref().unwrap().verified, 1);
-    assert!(a.files().is_empty());
-    assert_eq!(b.files(), src.files);
-    a.again();
-    run(&src, &mut [&mut a], &config()).remove(0).unwrap();
+    let second = |i: usize| r[i].as_ref().unwrap().second_try.len();
+    assert_eq!((second(0), second(1)), (1, 0));
     assert_eq!(a.files(), src.files);
+    assert_eq!(b.files(), src.files);
 }
 
 #[test]
@@ -472,6 +474,160 @@ fn a_file_that_cannot_be_written_fails_only_there() {
     assert_eq!(b.files(), src.files);
 }
 
+fn denied(part: &'static str, heals: bool) -> Fault {
+    Fault {
+        bad: Some((part, || io::ErrorKind::PermissionDenied.into())),
+        heals: heals.then(Mutex::default),
+        ..Default::default()
+    }
+}
+
+/// Files that fail once are copied after the others, and named with why the
+/// first try failed. What fails in several targets is read again only once.
+#[test]
+fn a_file_that_failed_gets_a_second_try_at_the_end() {
+    for streams in [0, 1, 3] {
+        let src = source_of(&some_files());
+        let mut a = Folder::faulty(&src, "a", denied("reel1/", true));
+        let mut b = Folder::faulty(&src, "b", denied("reel1/f_0004", true));
+        let mut c = Folder::new(&src, "c");
+        let told = Arc::new(Mutex::new(Vec::new()));
+        a.options.on_set_aside = Some(OnSetAside(Arc::new({
+            let told = Arc::clone(&told);
+            move |path, why| told.lock().unwrap().push((path.to_owned(), why.to_owned()))
+        })));
+        let finished = Arc::new(Mutex::new(Vec::new()));
+        a.options.on_finished = Some(OnFinished(Arc::new({
+            let finished = Arc::clone(&finished);
+            move |f| finished.lock().unwrap().push(f.path.to_owned())
+        })));
+        let cfg = ReceiveConfig {
+            streams,
+            read_back: true,
+            ..config()
+        };
+        let mut r = run(&src, &mut [&mut a, &mut b, &mut c], &cfg).into_iter();
+        let mut next = || r.next().unwrap().unwrap();
+        let (mut ra, rb, rc) = (next(), next(), next());
+        for (t, r) in [(&a, &ra), (&b, &rb), (&c, &rc)] {
+            assert_eq!((r.verified, r.failed.len()), (42, 0), "{r:?}");
+            assert_eq!(t.files(), src.files);
+            let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+            let p = t.progress();
+            assert_eq!((get(&p.files_done), get(&p.files_failed)), (42, 0));
+            assert_eq!(get(&p.bytes_done), src.total());
+            assert_eq!(get(&p.bytes_read_back), get(&p.bytes_to_read_back));
+            assert_eq!(p.activity().ended.len(), 42);
+        }
+        assert_eq!((rb.second_try.len(), rc.second_try.len()), (1, 0));
+        let bad: Vec<_> = src
+            .files
+            .keys()
+            .filter(|p| p.starts_with("reel1/"))
+            .collect();
+        ra.second_try.sort();
+        assert!(ra.second_try.iter().map(|(p, _)| p).eq(bad.iter().copied()));
+        assert!(ra.second_try[0].1.starts_with("write failed: "), "{ra:?}");
+        let mut told = told.lock().unwrap().clone();
+        told.sort();
+        assert_eq!(told, ra.second_try);
+        // After all others.
+        let finished = finished.lock().unwrap();
+        assert!(finished[42 - bad.len()..].iter().all(|p| bad.contains(&p)));
+        let again: usize = bad.iter().map(|p| src.files[*p].len()).sum();
+        assert_eq!(src.sent(1), src.total() + again as u64);
+    }
+}
+
+/// Many files that fail here and there do not end the job, also when they
+/// come in a row on the second try.
+#[test]
+fn many_files_that_fail_twice_are_only_reported() {
+    let files: Vec<_> = (0..80)
+        .map(|i| {
+            (
+                format!("{i:03}.{}", if i % 2 == 0 { "ok" } else { "bad" }),
+                100,
+            )
+        })
+        .collect();
+    let src = source_of(&files);
+    let mut a = Folder::faulty(&src, "a", denied(".bad", false));
+    let cfg = ReceiveConfig {
+        streams: 1,
+        ..config()
+    };
+    let r = run(&src, &mut [&mut a], &cfg).remove(0).unwrap();
+    assert_eq!((r.verified, r.failed.len()), (40, 40));
+    assert!(r.second_try.is_empty());
+    let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+    assert_eq!(get(&a.progress().files_failed), 40);
+    a.again();
+    let r = run(&src, &mut [&mut a], &cfg).remove(0).unwrap();
+    assert_eq!((r.verified, r.skipped), (40, 40));
+    assert_eq!(a.files(), src.files);
+}
+
+#[test]
+fn a_cancel_before_the_second_try_leaves_the_file_for_the_next_run() {
+    let src = source_of(&some_files());
+    let mut a = Folder::faulty(&src, "a", denied("big.mov", true));
+    let p = Arc::clone(a.progress());
+    a.options.on_set_aside = Some(OnSetAside(Arc::new(move |_, _| p.cancel())));
+    let r = run(&src, &mut [&mut a], &config()).remove(0);
+    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    a.assert_only_whole_files(&src);
+    a.again();
+    a.options.on_set_aside = None;
+    let r = run(&src, &mut [&mut a], &config()).remove(0).unwrap();
+    assert!(r.verified > 0 && r.failed.is_empty() && r.second_try.is_empty());
+    assert_eq!(a.files(), src.files);
+}
+
+/// The connection goes away between the first try and the second.
+#[test]
+fn a_connection_lost_before_the_second_try_is_a_lost_connection() {
+    let mut src = Source::new(&[("a.txt", 10), ("bad.txt", 10), ("c.txt", 10)]);
+    let direct = src.remote.addr;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    src.remote.addr = listener.local_addr().unwrap();
+    let open = Arc::new(Mutex::new(Some(Vec::<TcpStream>::new())));
+    let held = Arc::clone(&open);
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let (Ok(near), Ok(far)) = (conn, TcpStream::connect(direct)) else {
+                return;
+            };
+            let mut held = held.lock().unwrap();
+            // Dropped, and so closed, once the link is down.
+            let Some(held) = held.as_mut() else { continue };
+            for (from, to) in [(&near, &far), (&far, &near)] {
+                let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                });
+            }
+            held.extend([near, far]);
+        }
+    });
+    let mut a = Folder::faulty(&src, "a", denied("bad.txt", true));
+    a.options.on_set_aside = Some(OnSetAside(Arc::new(move |_, _| {
+        for s in open.lock().unwrap().take().into_iter().flatten() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    })));
+    let began = Instant::now();
+    let r = run(&src, &mut [&mut a], &config()).remove(0);
+    assert!(matches!(r, Err(Error::ConnectionLost(_))), "{r:?}");
+    assert!(began.elapsed() < Duration::from_secs(20));
+    src.remote.addr = direct;
+    a.again();
+    a.options.on_set_aside = None;
+    run(&src, &mut [&mut a], &config()).remove(0).unwrap();
+    assert_eq!(a.files(), src.files);
+}
+
 /// The rest of a large file that nobody can write is not read, and the
 /// files after it still arrive, also on the only stream.
 #[test]
@@ -488,7 +644,8 @@ fn the_rest_of_a_file_nobody_wants_is_not_read() {
     };
     let r = run(&src, &mut [&mut a], &cfg).remove(0).unwrap();
     assert_eq!((r.verified, r.failed.len()), (2, 1));
-    assert!(src.sent(1) < 2_000_000, "{}", src.sent(1));
+    // Tried twice.
+    assert!(src.sent(1) < 4_000_000, "{}", src.sent(1));
 }
 
 /// A target that can take no more leaves the job; the others get all, and

@@ -200,6 +200,12 @@ enum Cmd {
         /// Job ID.
         id: u64,
     },
+    /// Let a queued job start before the others that wait, as soon as its
+    /// disks are free. What runs goes on.
+    StartNext {
+        /// Job ID.
+        id: u64,
+    },
     /// Run a paused, cancelled, failed or interrupted job again; only what
     /// is not verified yet is copied. A check or comparison starts over.
     Resume {
@@ -337,6 +343,17 @@ fn state_name(s: &JobStatus) -> &'static str {
 /// Whether it is of two folders, and not of files against a list.
 fn is_comparison(c: &CheckResult) -> bool {
     !c.original.is_empty()
+}
+
+/// What a queued job waits for, and its place.
+fn waits_for(s: &JobStatus) -> String {
+    match &s.queue_place {
+        Some(place) => {
+            let text = gannet_api::text::in_line(place);
+            text.replacen("Next", "next", 1)
+        }
+        None => "waits for the job on the same disk that runs now".to_owned(),
+    }
 }
 
 /// "3 OK, 1 changed"; of two folders "3 the same, 1 different".
@@ -570,6 +587,12 @@ fn report(s: &JobStatus) -> ExitCode {
                 println!("WARNING {}: {}", f.path, f.reason);
             }
             and_more(s, s.incomplete_sequences, s.missing_frames.len());
+            for f in &s.second_try {
+                println!(
+                    "SECOND TRY {}: copied, but failed at first: {}",
+                    f.path, f.reason
+                );
+            }
             for f in &s.flagged {
                 println!("FLAGGED {}: {}", f.path, f.reason);
             }
@@ -745,7 +768,7 @@ async fn watch(client: &mut AgentClient<Channel>, id: u64) -> anyhow::Result<Exi
             }
         };
         if s.state == JobState::Queued as i32 && !said_queued {
-            eprintln!("queued: waits for the job on the same disk that runs now");
+            eprintln!("queued: {}", waits_for(&s));
             said_queued = true;
         }
         let known = s.files_total > 0 || s.bytes_done > 0 || s.elapsed_ms >= 1000;
@@ -1581,7 +1604,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     j.from,
                     j.source,
                     j.dest,
-                    progress_line(&j)
+                    match JobState::try_from(j.state) {
+                        Ok(JobState::Queued) => waits_for(&j),
+                        _ => progress_line(&j),
+                    }
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -1812,6 +1838,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Pause { id } => {
             client.pause_job(JobRef { id }).await?;
             println!("pause requested for job {id}; continue with: gannet resume {id}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::StartNext { id } => {
+            client.start_next(JobRefs { ids: vec![id] }).await?;
+            println!("job {id} starts as soon as its disks are free");
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Resume { ids, detach } => {

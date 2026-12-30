@@ -523,6 +523,96 @@ async fn a_queued_copy_is_cancelled_or_paused_without_running() {
     assert_eq!(std::fs::read(dest.join("b.bin")).unwrap(), b"b");
 }
 
+/// When `status` says that the copy began, ms since the Unix epoch.
+fn began(status: &JobStatus) -> u64 {
+    let line = status.log.iter().find(|l| l.text.starts_with("Started"));
+    line.unwrap_or_else(|| panic!("{:?}", status.log)).unix_ms
+}
+
+/// A copy put first runs before one that was started earlier; what runs goes
+/// on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_copy_is_put_first() {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let big = src.join("big.bin");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(256 << 20).unwrap();
+    let (a, b) = (src.join("a.bin"), src.join("b.bin"));
+    std::fs::write(&a, b"a").unwrap();
+    std::fs::write(&b, b"b").unwrap();
+    let dest = tmp.path().join("dst");
+    let mut c = agent(tmp.path()).await;
+
+    let first = submit(&mut c, &big, &dest).await;
+    let qa = submit(&mut c, &a, &dest).await;
+    let qb = submit(&mut c, &b, &dest).await;
+    async fn ahead(c: &mut AgentClient<Channel>, id: u64) -> Option<u32> {
+        let mut stream = c.watch_job(JobRef { id }).await.unwrap().into_inner();
+        let s = stream.next().await.unwrap().unwrap();
+        s.queue_place.map(|p| p.ahead)
+    }
+    assert_eq!(ahead(&mut c, first).await, None);
+    assert_eq!(ahead(&mut c, qa).await, Some(0));
+    assert_eq!(ahead(&mut c, qb).await, Some(1));
+    let put = |id| gannet_api::v1::JobRefs { ids: vec![id] };
+    c.start_next(put(qb)).await.unwrap();
+    assert_eq!(ahead(&mut c, qb).await, Some(0));
+    assert_eq!(ahead(&mut c, qa).await, Some(1));
+
+    let first_ended = last_status(&mut c, first).await;
+    assert_eq!(first_ended.state, JobState::Done as i32);
+    let (a, b) = (last_status(&mut c, qa).await, last_status(&mut c, qb).await);
+    assert_eq!((a.state, b.state), (first_ended.state, first_ended.state));
+    assert!(began(&b) <= began(&a), "{:?} {:?}", b.log, a.log);
+    assert_eq!(a.queue_place, None);
+    // Nothing to put first any more.
+    let e = c.start_next(put(qb)).await.unwrap_err();
+    assert_eq!(e.code(), Code::FailedPrecondition);
+}
+
+/// Two copies to different disks wait for each other if they read from the
+/// same hard disk, and only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg(target_os = "linux")]
+async fn copies_from_one_hard_disk_queue() {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    // In memory: another disk, and no hard disk.
+    let Ok(memory) = tempfile::tempdir_in("/dev/shm") else {
+        return;
+    };
+    let on_hard_disk = !gannet_sys::hard_disks::hard_disks_of(tmp.path()).is_empty();
+    let big = tmp.path().join("big.bin");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(256 << 20).unwrap();
+    let small = tmp.path().join("small.bin");
+    std::fs::write(&small, b"small").unwrap();
+    let mut c = agent(tmp.path()).await;
+
+    let first = submit(&mut c, &big, memory.path()).await;
+    let second = submit(&mut c, &small, &tmp.path().join("dst")).await;
+    let state = state_now(&mut c, second).await;
+    assert_eq!(
+        state == JobState::Queued as i32,
+        on_hard_disk,
+        "{state} {on_hard_disk}"
+    );
+    let (first, second) = (
+        last_status(&mut c, first).await,
+        last_status(&mut c, second).await,
+    );
+    assert_eq!(first.state, JobState::Done as i32, "{first:?}");
+    assert_eq!(second.state, JobState::Done as i32, "{second:?}");
+    if on_hard_disk {
+        let log: Vec<&str> = second.log.iter().map(|l| l.text.as_str()).collect();
+        assert!(
+            log[0].starts_with("Queued: waits for the copy on "),
+            "{log:?}"
+        );
+    }
+}
+
 /// Conflicts of a copy from before an agent restart can still be decided:
 /// the job's saved request is run again with the decisions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

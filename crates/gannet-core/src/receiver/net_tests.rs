@@ -401,7 +401,7 @@ fn failures_are_reported_and_never_committed() {
         &cfg,
     )
     .unwrap();
-    assert_eq!(r.verified, 1);
+    assert_eq!((r.verified, r.second_try.len()), (1, 0));
     let mut failed: Vec<_> = r.failed.iter().map(|(p, _)| p.as_str()).collect();
     failed.sort_unstable();
     assert_eq!(failed, ["f1", "f2"]);
@@ -1618,18 +1618,17 @@ fn interrupted_large_file_continues_from_its_checkpoint() {
 }
 
 #[test]
-fn a_bad_partial_prefix_fails_the_hash_and_the_next_run_starts_over() {
+fn a_bad_partial_prefix_fails_the_hash_and_the_second_try_starts_over() {
     let size = 300_000;
     let e = env(&[("big.mov", size)]);
     let mut prefix = content("big.mov", size)[..65_536].to_vec();
     prefix[100] ^= 1;
     let mut j = interrupted(&e, "big.mov", &prefix, 65_536, &[]);
     let r = run_resumable(&e, &mut j).unwrap();
-    assert_eq!(r.verified, 0);
-    assert_eq!(r.failed.len(), 1, "{:?}", r.failed);
-    assert!(r.failed[0].1.contains("hash"), "{:?}", r.failed);
-    let r = run_resumable(&e, &mut j).unwrap();
     assert_eq!((r.verified, r.resumed), (1, 0));
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    let first = ("big.mov".to_owned(), "hash mismatch".to_owned());
+    assert_eq!(r.second_try, [first]);
     e.assert_mirrored();
 }
 
@@ -1817,10 +1816,12 @@ fn run_read_back(e: &Env, dst: &Path, read_back: bool) -> ReceiveReport {
         &cfg,
     )
     .unwrap();
-    // What is to be read back is what arrived, and all of that was read.
+    // What is to be read back is what arrived, the bad file twice, and all of
+    // that was read.
     let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
     let all = if read_back {
-        get(&progress.bytes_total)
+        let bad = fs::metadata(join_rel(&e.src, sink.bad)).unwrap().len();
+        get(&progress.bytes_total) + bad
     } else {
         0
     };

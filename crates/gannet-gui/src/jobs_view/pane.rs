@@ -258,6 +258,13 @@ impl JobsView {
                         .on_click(move |_, _, _| link.pause(id)),
                 )
             })
+            .when(can_start_next(card), |this| {
+                this.child(
+                    small_button(format!("start-next-{id}"), "Start next")
+                        .tooltip("Before the others that wait; what runs goes on")
+                        .on_click(cx.listener(move |this, _, _, _| this.start_next(id))),
+                )
+            })
             .when(change_target, |this| {
                 this.child(
                     small_button(format!("change-target-{id}"), "Change target…").on_click(
@@ -664,7 +671,14 @@ pub fn row_menu(menu: PopupMenu, card: &Card, view: WeakEntity<JobsView>) -> Pop
             )
             .map(|menu| {
                 if row.running {
-                    menu.separator().item(
+                    menu.when(can_start_next(card), |menu| {
+                        menu.item(
+                            PopupMenuItem::new("Start next")
+                                .on_click(on_view(|v, id, _, _| v.start_next(id))),
+                        )
+                    })
+                    .separator()
+                    .item(
                         PopupMenuItem::new("Cancel")
                             .danger()
                             .disabled(row.cancelling)
@@ -705,6 +719,11 @@ pub fn row_menu(menu: PopupMenu, card: &Card, view: WeakEntity<JobsView>) -> Pop
     .when(row.resumable, |menu| {
         menu.item(PopupMenuItem::new(resume_word(row.status)).on_click(on_view(JobsView::resume)))
     })
+    .when(can_start_next(card), |menu| {
+        menu.item(
+            PopupMenuItem::new("Start next").on_click(on_view(|v, id, _, _| v.start_next(id))),
+        )
+    })
     .when(row.running, |menu| {
         menu.separator()
             .item(
@@ -740,6 +759,15 @@ pub fn can_save_checksums(card: &Card) -> bool {
     }
     (card.job.as_ref())
         .is_some_and(|j| j.state == gannet_api::v1::JobState::Done as i32 && !card.is_check())
+}
+
+/// Whether `card` waits in the queue behind others.
+pub fn can_start_next(card: &Card) -> bool {
+    if !card.targets.is_empty() {
+        return card.targets.iter().any(can_start_next);
+    }
+    let place = card.job.as_ref().and_then(|j| j.queue_place.as_ref());
+    card.row.status == RowStatus::Queued && place.is_some_and(|p| p.ahead > 0)
 }
 
 /// Whether `card` is a check that has ended, however it did.

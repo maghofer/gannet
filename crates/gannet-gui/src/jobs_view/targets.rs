@@ -22,7 +22,7 @@ use super::cards::Card;
 use super::{JobsView, pane, table};
 use crate::model::{
     JobFilter, JobRow, Pace, RowStatus, Snapshot, fit_path, group_of, human_bytes, is_left_out,
-    is_move, rate, status_of_all, thousands,
+    is_move, queued_word, rate, status_of_all, thousands,
 };
 
 /// Row ids of transfers to several targets: made of the copy's name, so they
@@ -158,6 +158,11 @@ pub(super) fn word(targets: &[Card], row: &JobRow) -> String {
     match verified(targets) {
         n if n == targets.len() => "Verified".to_owned(),
         _ if row.status == RowStatus::NeedsDecision => "Needs a decision".to_owned(),
+        // They wait together.
+        0 if row.status == RowStatus::Queued => (targets.iter())
+            .filter(|t| t.row.status == RowStatus::Queued)
+            .find_map(|t| queued_word(t.job.as_ref()?))
+            .unwrap_or_else(|| row.state.to_owned()),
         0 => row.state.to_owned(),
         n => format!("{n} of {} verified", targets.len()),
     }
@@ -344,6 +349,17 @@ impl JobsView {
             if card.row.running && !card.row.cancelling {
                 self.link.pause(card.row.id);
             }
+        }
+    }
+
+    /// Let row `id`, or one target of a row with those it waits together
+    /// with, start before the others that wait.
+    pub fn start_next(&mut self, id: u64) {
+        let queued = |c: &&Card| c.row.status == RowStatus::Queued;
+        let jobs = self.jobs_of(id).into_iter().filter(queued);
+        let ids: Vec<u64> = jobs.map(|c| c.row.id).collect();
+        if !ids.is_empty() {
+            self.link.start_next(ids);
         }
     }
 

@@ -22,8 +22,9 @@ use gannet_api::v1::{
     GetAgentInfoRequest, GetSettingsRequest, JobRef, JobRefs, JobReport as ApiJobReport, JobState,
     JobStatus, LeftOut, ListDevicesRequest, ListJobsRequest, ListJobsResponse, ListPairingsRequest,
     ListTrustedRequest, PairTarget, Pairing as ApiPairing, PairingAnswer, PairingList,
-    PairingState, PauseJobResponse, RenamedFile, ResolveConflictsRequest, StartedJobs,
-    SubmitJobRequest, TrustedDevice as ApiTrusted, TrustedList, UpdateSettingsResponse, Visibility,
+    PairingState, PauseJobResponse, QueuePlace, RenamedFile, ResolveConflictsRequest,
+    StartNextResponse, StartedJobs, SubmitJobRequest, TrustedDevice as ApiTrusted, TrustedList,
+    UpdateSettingsResponse, Visibility,
 };
 use gannet_api::v1::{
     CheckFilesRequest, CheckPlan, CompareFoldersRequest, CopyEnd as ApiCopyEnd, PlanCheckRequest,
@@ -40,7 +41,7 @@ use gannet_core::filter::{Filter, FrameRange, Glob};
 use gannet_core::journal::SqliteJournal;
 use gannet_core::proto::CopyEnd;
 use gannet_core::receiver::{
-    DirectSink, MetaOptions, OnFinished, Progress, ReceiveConfig, ReceiveReport, Remote,
+    DirectSink, MetaOptions, OnFinished, OnSetAside, Progress, ReceiveConfig, ReceiveReport, Remote,
 };
 use gannet_core::sender::{Sender, StopListening};
 use gannet_core::sources::{Several, Source};
@@ -51,6 +52,7 @@ use crate::awake::{self, Awake};
 use crate::check::{self, CheckSpec, Checking, Manifest};
 use crate::checksums::{self, Copied, ListNote, SaveError};
 use crate::discovery::{self, Announcement, Discovery};
+use crate::disks::{self, Disk};
 use crate::drops::{Drops, OfferState, SentState};
 use crate::file_log::{FileLog, rate};
 use crate::history::{self, JobStart, PastJob};
@@ -598,17 +600,19 @@ struct Job {
     started: Mutex<Instant>,
     started_at: SystemTime,
     progress: Arc<Progress>,
-    /// The destination disk, for a local copy, and those a check reads: one
-    /// job per disk runs at a time, the others wait in submission order.
-    disks: Vec<String>,
+    /// What it has to itself while it runs, for a copy on this PC or a check:
+    /// others that need one of these disks wait.
+    disks: Vec<Disk>,
     /// A local copy: what it reads, offered to it by [`LocalSource`].
     served: Option<Source>,
     /// A check of files, not a copy.
     check: Option<Checking>,
     /// The first files a check found something wrong with.
     check_failed: Mutex<Vec<FailedFile>>,
-    /// It waits in the queue for its disk.
+    /// It waits in the queue for its disks.
     queued: std::sync::atomic::AtomicBool,
+    /// Where in the queue, while it waits there.
+    place: Mutex<Option<QueuePlace>>,
     /// Pause was asked: the job ends as paused, not cancelled.
     pausing: std::sync::atomic::AtomicBool,
     /// A move, once its originals were dealt with.
@@ -692,6 +696,9 @@ fn nothing_delivered(r: &ReceiveReport) -> Option<String> {
     })
 }
 
+/// Most files named in the log that failed once.
+const TOLD: usize = 30;
+
 /// How the log starts a line about an entry that the scan left out.
 const LEFT_OUT: &str = "Left out at the source";
 
@@ -724,6 +731,14 @@ impl Job {
         let took = duration(elapsed);
         match outcome {
             Outcome::Done(r) => {
+                for (path, _) in r.second_try.iter().take(TOLD) {
+                    self.note("info", format!("{path} was copied on the second try"));
+                }
+                let more = r.second_try.len().saturating_sub(TOLD) as u64;
+                if more > 0 {
+                    let more = thousands(more);
+                    self.note("info", format!("Copied on the second try: {more} more"));
+                }
                 for (path, why) in r.failed.iter().take(50) {
                     self.note("error", format!("{path} failed: {why}"));
                 }
@@ -963,6 +978,7 @@ impl Job {
             None if self.is_queued() => {
                 s.state = JobState::Queued as i32;
                 s.elapsed_ms = 0;
+                s.queue_place = lock(&self.place).clone();
             }
             None => {}
             Some(Outcome::Checked) => {
@@ -1006,6 +1022,7 @@ impl Job {
                         .collect()
                 };
                 s.failed = files(r.failed);
+                s.second_try = files(r.second_try);
                 s.flagged = files(r.flagged);
             }
             Some(Outcome::Failed { why, .. }) => {
@@ -1056,6 +1073,7 @@ impl Job {
             bytes_done: self.progress.bytes_done.load(Ordering::Relaxed),
             flagged: Vec::new(),
             failed: Vec::new(),
+            second_try: Vec::new(),
             empty_folders: 0,
             sender_skipped: 0,
             left_out: Vec::new(),
@@ -1123,6 +1141,7 @@ impl Job {
                 r.bytes = d.bytes;
                 r.flagged = notes(&d.flagged);
                 r.failed = notes(&d.failed);
+                r.second_try = notes(&d.second_try);
                 r.empty_folders = d.empty_dirs.len() as u64;
                 r.sender_skipped = d.sender_skipped;
                 r.left_out = d.issues.left_out.iter().map(Into::into).collect();
@@ -2315,12 +2334,20 @@ impl AgentService {
             started: Mutex::new(Instant::now()),
             started_at: SystemTime::now(),
             progress: Arc::new(Progress::default()),
-            disks: (source.iter()).map(|_| disk_of(&folder)).collect(),
+            disks: match &source {
+                Some(source) => {
+                    let mut disks = disks::used_by(&folder);
+                    disks.extend(disks::hard_disks_of(source.paths()));
+                    disks
+                }
+                None => Vec::new(),
+            },
             folder,
             served: source,
             check: None,
             check_failed: Mutex::default(),
             queued: Default::default(),
+            place: Mutex::default(),
             pausing: Default::default(),
             moved: Mutex::new(None),
             list: Mutex::new(None),
@@ -2373,8 +2400,8 @@ impl AgentService {
             let original = readable_folder(&asked.original)?;
             let copy = readable_folder(&asked.folder)?;
             not_nested(&original, &copy)?;
-            let mut disks = vec![disk_of(&original), disk_of(&copy)];
-            disks.dedup();
+            let mut disks = disks::used_by(&original);
+            disks.extend(disks::used_by(&copy));
             (Checking::compare(&original, &copy), copy, disks)
         } else {
             let manifest = read_manifest(&asked.manifest)?;
@@ -2383,7 +2410,7 @@ impl AgentService {
                 false => asked.folder.clone(),
             };
             let folder = readable_folder(&folder)?;
-            let disks = vec![disk_of(&folder)];
+            let disks = disks::used_by(&folder);
             (Checking::new(manifest, &folder), folder, disks)
         };
         let spec = checking.spec.clone();
@@ -2417,6 +2444,7 @@ impl AgentService {
             check: Some(checking),
             check_failed: Mutex::default(),
             queued: Default::default(),
+            place: Mutex::default(),
             pausing: Default::default(),
             moved: Mutex::new(None),
             list: Mutex::new(None),
@@ -3154,6 +3182,12 @@ fn job_files(
                 .map(|p| (p.as_str(), ("kept", "already there"))),
         )
         .collect();
+    let second_try: std::collections::HashMap<&str, String> = (status.second_try.iter())
+        .map(|f| {
+            let note = format!("on the second try; the first one: {}", f.reason);
+            (f.path.as_str(), note)
+        })
+        .collect();
     let all = records.iter().map(|rec| {
         let (state, note) = match notes.get(rec.entry.rel_path.as_str()) {
             Some(&(s, n)) => (s, n),
@@ -3167,7 +3201,7 @@ fn job_files(
                     FileState::Committed => "done",
                     FileState::Failed => "failed",
                 },
-                "",
+                (second_try.get(rec.entry.rel_path.as_str())).map_or("", String::as_str),
             ),
         };
         let amount = activity
@@ -3197,30 +3231,6 @@ fn job_files(
         .take(limit)
         .collect();
     Ok(JobFiles { files, total })
-}
-
-/// Which disk `dest` is on, as far as can be told: the volume on Windows,
-/// the device on Unix, from the nearest folder that exists.
-fn disk_of(dest: &Path) -> String {
-    let mut p = dest;
-    while !p.exists() {
-        match p.parent() {
-            Some(parent) => p = parent,
-            None => break,
-        }
-    }
-    #[cfg(windows)]
-    if let Some(v) = gannet_sys::direct::volume_of(p) {
-        return v.to_lowercase();
-    }
-    #[cfg(unix)]
-    if let Ok(m) = std::fs::metadata(p) {
-        return format!("dev:{}", std::os::unix::fs::MetadataExt::dev(&m));
-    }
-    p.components()
-        .next()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-        .unwrap_or_default()
 }
 
 impl AgentService {
@@ -3529,6 +3539,17 @@ impl Agent for AgentService {
             job.progress.cancel();
         }
         Ok(Response::new(CancelJobResponse {}))
+    }
+
+    async fn start_next(
+        &self,
+        req: Request<JobRefs>,
+    ) -> Result<Response<StartNextResponse>, Status> {
+        let ids = req.into_inner().ids;
+        if !self.inner.start_next(&ids) {
+            return Err(Status::failed_precondition("it does not wait in the queue"));
+        }
+        Ok(Response::new(StartNextResponse {}))
     }
 
     async fn list_job_files(

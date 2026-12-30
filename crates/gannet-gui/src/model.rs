@@ -1,9 +1,10 @@
 //! The window's view model: what the agent reported, turned into rows and
 //! labels. Pure data and formatting, no GPUI, so it is unit-tested directly.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use gannet_api::text::{duration, human_bytes, thousands};
+use gannet_api::text::{in_line, ordinal};
 use gannet_api::v1::{
     AgentInfo, CheckResult, DeviceList, DropList, FailedFile, JobState, JobStatus, PairingList,
     PreviewPage, TrustedList,
@@ -349,7 +350,7 @@ pub enum RowStatus {
     Cancelled,
     /// Cut off by an agent stop; running the copy again resumes it.
     Interrupted,
-    /// Waiting for another copy to the same disk.
+    /// Waiting for another copy that uses the same disk.
     Queued,
     /// Stopped by Pause; Resume goes on.
     Paused,
@@ -441,6 +442,15 @@ pub fn status_of_all(targets: &[RowStatus]) -> RowStatus {
     } else {
         Done
     }
+}
+
+/// "Queued, 2nd": a queued job's place, for a narrow column.
+pub fn queued_word(job: &JobStatus) -> Option<String> {
+    let place = job.queue_place.as_ref()?;
+    Some(match place.ahead {
+        0 => "Queued, next".to_owned(),
+        n => format!("Queued, {}", ordinal(n.saturating_add(1))),
+    })
 }
 
 /// Whether the user said not to wait for this target of a move.
@@ -590,13 +600,11 @@ impl JobRow {
             }
             RowStatus::Cancelled if checked.is_some() => "Cancelled, with no result".to_owned(),
             RowStatus::Interrupted if checked.is_some() => "Interrupted, with no result".to_owned(),
-            // It may be the other disk.
-            RowStatus::Queued if compared => {
-                "Waiting for another transfer on one of the disks".to_owned()
-            }
-            RowStatus::Queued => match disk_of(&job.dest) {
-                Some(disk) => format!("Waiting for {disk}"),
-                None => "Waiting for the copy to the same disk".to_owned(),
+            RowStatus::Queued => match (&job.queue_place, disk_of(&job.dest)) {
+                (Some(place), _) => in_line(place),
+                // An agent that does not tell.
+                (None, Some(disk)) => format!("Waiting for {disk}"),
+                (None, None) => "Waiting for the copy to the same disk".to_owned(),
             },
             RowStatus::Running | RowStatus::Cancelling if !known => "Listing files…".to_owned(),
             RowStatus::Waiting => {
@@ -710,16 +718,18 @@ impl JobRow {
                     count(job.moved, "file", "files"),
                     human_bytes(job.bytes_total)
                 );
+                let again = second_try_text(job);
                 if kept == 0 {
-                    moved
+                    moved + &again
                 } else {
-                    format!("{moved} · {kept} left in place")
+                    format!("{moved} · {kept} left in place{again}")
                 }
             }
             RowStatus::Done => format!(
-                "{} · {} · Verified{}",
+                "{} · {} · Verified{}{}",
                 count(job.files_total, "file", "files"),
                 human_bytes(job.bytes_total),
+                second_try_text(job),
                 match list_error(job) {
                     Some(_) => " · no checksum list saved",
                     None => "",
@@ -1312,12 +1322,16 @@ pub fn breakable_path(path: &str) -> String {
     out
 }
 
-/// The Setup tab's facts: Copy or Move, existing files, filters.
-pub fn setup_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
+/// What the job was started with: Copy or Move, existing files, filters and
+/// the other options, under the names they have where a copy is set up.
+/// Where from and to stands above the tabs; several things copied together
+/// are named here.
+pub fn start_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
     use gannet_api::v1::ConflictPolicy as Api;
     let Some(r) = &job.request else {
-        return vec![("Settings", "Not recorded by this agent".to_owned())];
+        return vec![("Options", "Not recorded by this agent".to_owned())];
     };
+    let yes = |b: bool| if b { "Yes" } else { "No" }.to_owned();
     let policy = match Api::try_from(r.on_conflict) {
         Ok(Api::Overwrite) => "Replace",
         Ok(Api::Skip) => "Skip",
@@ -1325,13 +1339,21 @@ pub fn setup_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
         Ok(Api::Ask) => "Ask",
         _ => "Skip identical",
     };
-    let mut facts = vec![
-        (
-            "Operation",
-            if r.r#move { "Move" } else { "Copy" }.to_owned(),
-        ),
-        ("If files exist", policy.to_owned()),
-    ];
+    let mut facts = vec![(
+        "Operation",
+        if r.r#move { "Move" } else { "Copy" }.to_owned(),
+    )];
+    if r.local_sources.len() > 1 {
+        let mut names: Vec<String> = (r.local_sources.iter().take(SOURCES_NAMED))
+            .cloned()
+            .collect();
+        let more = r.local_sources.len() - names.len();
+        if more > 0 {
+            names.push(format!("and {} more", thousands(more as u64)));
+        }
+        facts.push(("Copied together", names.join("\n")));
+    }
+    facts.push(("If files exist", policy.to_owned()));
     let f = r.filter.clone().unwrap_or_default();
     let mut filters = Vec::new();
     let picks = gannet_api::copy::picks_of(f.picks.clone());
@@ -1365,24 +1387,8 @@ pub fn setup_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
             filters.join(" · ")
         },
     ));
-    facts
-}
-
-/// The Options tab's facts: how the job checks and copies.
-pub fn option_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
-    let Some(r) = &job.request else {
-        return vec![("Options", "Not recorded by this agent".to_owned())];
-    };
-    let yes = |b: bool| if b { "Yes" } else { "No" }.to_owned();
-    vec![
-        (
-            "Verification",
-            if r.verify_read_back {
-                "XXH3 while copying, and read back from disk".to_owned()
-            } else {
-                "XXH3 while copying".to_owned()
-            },
-        ),
+    facts.extend([
+        ("Read back", yes(r.verify_read_back)),
         ("Compare by contents", yes(r.compare_hash)),
         ("Keep created time", yes(r.keep_created)),
         ("Keep attributes", yes(r.keep_attributes)),
@@ -1395,8 +1401,51 @@ pub fn option_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
             },
         ),
         ("Auto-resume", yes(r.auto_resume != Some(false))),
-        ("Save checksums when done", yes(r.save_checksums)),
-    ]
+        ("Save checksums", yes(r.save_checksums)),
+    ]);
+    facts
+}
+
+/// Most things copied together that Details names.
+const SOURCES_NAMED: usize = 8;
+
+/// Most files with a problem that Details names one by one, and most
+/// reasons it lists when there are more.
+const PROBLEMS_NAMED: usize = 8;
+
+/// The files with a problem as Details lists them, and whether that names
+/// each of them. A few are named with their reasons. Of more there is one
+/// line for each reason, the most frequent first, with a file as an example.
+pub fn problem_lines(files: &[FailedFile]) -> (Notes, bool) {
+    if files.len() <= PROBLEMS_NAMED {
+        let each = files.iter().map(|f| (f.path.clone(), f.reason.clone()));
+        return (each.collect(), true);
+    }
+    let mut groups: Vec<(&FailedFile, u64)> = Vec::new();
+    let mut at = HashMap::new();
+    for f in files {
+        let i = *at.entry(f.reason.as_str()).or_insert(groups.len());
+        match groups.get_mut(i) {
+            Some((_, n)) => *n += 1,
+            None => groups.push((f, 1)),
+        }
+    }
+    // Stable: equally frequent ones stay in the files' order.
+    groups.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let rest: u64 = groups.iter().skip(PROBLEMS_NAMED).map(|(_, n)| n).sum();
+    let mut lines: Notes = (groups.iter().take(PROBLEMS_NAMED))
+        .map(|(f, n)| {
+            let files = match n - 1 {
+                0 => f.path.clone(),
+                more => format!("{} and {} more", f.path, thousands(more)),
+            };
+            (files, f.reason.clone())
+        })
+        .collect();
+    if rest > 0 {
+        lines.push((files_text(rest), "other reasons".to_owned()));
+    }
+    (lines, false)
 }
 
 /// The detail pane's title and the line under it: the item the job
@@ -1595,6 +1644,7 @@ pub fn detail_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
         ("Empty folders", job.empty_folders),
         ("Conflicts", job.conflicts.len() as u64),
         ("Failed", job.failed.len() as u64),
+        ("On the second try", job.second_try.len() as u64),
         ("Changed during the copy", job.flagged.len() as u64),
         ("Left out by filter", job.filtered),
         ("Left out at the source", job.sender_skipped),
@@ -1650,6 +1700,29 @@ pub fn source_notes(page: &PreviewPage) -> Vec<(&'static str, Notes, u64)> {
     .into_iter()
     .filter(|(_, _, total)| *total > 0)
     .collect()
+}
+
+/// `files` to paste elsewhere: a line each, with a tab before the reason, so
+/// that a spreadsheet has two columns.
+pub fn list_text(files: &[FailedFile]) -> String {
+    files
+        .iter()
+        .map(|f| {
+            let why = f.reason.replace(['\t', '\r', '\n'], " ");
+            format!("{}\t{why}\n", f.path)
+        })
+        .collect()
+}
+
+/// Title of the list of files that failed only at first.
+pub const SECOND_TRY: &str = "Copied and verified on the second try";
+
+/// " · 3 needed a second try", if any file did.
+fn second_try_text(job: &JobStatus) -> String {
+    match job.second_try.len() as u64 {
+        0 => String::new(),
+        n => format!(" · {} needed a second try", thousands(n)),
+    }
 }
 
 /// Titles of the lists of what a scan of the source found.
@@ -1955,6 +2028,25 @@ mod tests {
         assert_eq!(run(JobState::Running, 245_000), None);
         assert_eq!(run(JobState::Cancelled, 1), None, "it never ran");
         assert_eq!(duration(3_720_000), "1 h 02 min");
+    }
+
+    #[test]
+    fn files_that_needed_a_second_try_are_counted_beside_verified() {
+        let mut j = job(3, JobState::Done, 10_000, 8_000);
+        (j.files_total, j.bytes_total, j.verified) = (4, 10_000, 4);
+        let before = JobRow::new(&j, false);
+        j.second_try = vec![FailedFile::default(); 2];
+        let row = JobRow::new(&j, false);
+        assert_eq!(
+            row.progress,
+            "4 files · 10.0 KB · Verified · 2 needed a second try"
+        );
+        assert_eq!((row.status, row.state), (before.status, before.state));
+        let facts = detail_facts(&j);
+        assert!(
+            facts.contains(&("On the second try", "2".into())),
+            "{facts:?}"
+        );
     }
 
     #[test]
@@ -2374,12 +2466,12 @@ mod tests {
         assert_eq!(row.speed, "0 B/s");
     }
 
-    /// The Setup and Options tabs read the request the job was started
-    /// with, and say so when the agent did not record it.
+    /// "Started with" reads the request the job was started with, and says so
+    /// when the agent did not record it.
     #[test]
-    fn setup_and_options_tabs_read_the_request() {
+    fn started_with_reads_the_request() {
         let mut j = job(3, JobState::Done, 0, 0);
-        assert_eq!(setup_facts(&j)[0].1, "Not recorded by this agent");
+        assert_eq!(start_facts(&j)[0].1, "Not recorded by this agent");
         j.request = Some(SubmitJobRequest {
             r#move: true,
             on_conflict: gannet_api::v1::ConflictPolicy::Rename as i32,
@@ -2394,14 +2486,66 @@ mod tests {
             }),
             ..Default::default()
         });
-        let setup = setup_facts(&j);
-        assert_eq!(setup[0], ("Operation", "Move".to_owned()));
-        assert_eq!(setup[1].1, "Rename");
-        assert_eq!(setup[2].1, "not *.tmp · frames 1001–1200");
-        let options = option_facts(&j);
-        assert!(options[0].1.contains("read back"));
-        assert_eq!(options[4], ("Streams", "4".to_owned()));
-        assert_eq!(options[5].1, "No");
+        let facts = start_facts(&j);
+        let says = |label| {
+            let mut rows = facts.iter().filter(|(l, _)| *l == label);
+            rows.next().map(|(_, says)| says.as_str())
+        };
+        assert_eq!(says("Operation"), Some("Move"));
+        assert_eq!(says("If files exist"), Some("Rename"));
+        assert_eq!(says("Filters"), Some("not *.tmp · frames 1001–1200"));
+        assert_eq!(says("Read back"), Some("Yes"));
+        assert_eq!(says("Streams"), Some("4"));
+        assert_eq!(says("Auto-resume"), Some("No"));
+        assert_eq!(says("Copied together"), None);
+
+        let r = j.request.as_mut().unwrap();
+        r.local_sources = vec!["/a".into()];
+        assert_eq!(start_facts(&j)[1].0, "If files exist", "it stands above");
+        let r = j.request.as_mut().unwrap();
+        r.local_sources = (0..10).map(|n| format!("/{n}")).collect();
+        let (label, names) = &start_facts(&j)[1];
+        assert_eq!(*label, "Copied together");
+        assert!(names.starts_with("/0\n/1\n") && names.ends_with("/7\nand 2 more"));
+    }
+
+    /// A few failed files are named; many are counted by reason.
+    #[test]
+    fn many_failed_files_are_counted_by_reason() {
+        let bad = |n: usize, reason: &str| FailedFile {
+            path: format!("f{n:04}"),
+            reason: reason.to_owned(),
+        };
+        let mut files: Vec<_> = (0..8).map(|n| bad(n, "read error")).collect();
+        let (lines, each) = problem_lines(&files);
+        assert!(each && lines.len() == 8);
+        assert_eq!(lines[7], ("f0007".to_owned(), "read error".to_owned()));
+
+        files.push(bad(8, "disk full"));
+        files.extend((9..1300).map(|n| bad(n, "hash mismatch")));
+        let (lines, each) = problem_lines(&files);
+        assert!(!each);
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|(f, r)| (f.as_str(), r.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("f0009 and 1,290 more", "hash mismatch"),
+                ("f0000 and 7 more", "read error"),
+                ("f0008", "disk full"),
+            ]
+        );
+
+        // Reasons that differ for each file do not make it long again.
+        let files: Vec<_> = (0..100).map(|n| bad(n, &format!("error {n}"))).collect();
+        let (lines, _) = problem_lines(&files);
+        assert_eq!(lines.len(), 9);
+        assert_eq!(
+            lines[8],
+            ("92 files".to_owned(), "other reasons".to_owned())
+        );
     }
 
     #[test]
@@ -2451,6 +2595,14 @@ mod tests {
         assert!(queued.running && !queued.resumable);
         assert_eq!(queued.progress, r"Waiting for F:\");
         assert_eq!(queued.speed, "");
+        let mut second = job(3, JobState::Queued, 0, 0);
+        assert_eq!(queued_word(&second), None);
+        second.queue_place = Some(gannet_api::v1::QueuePlace {
+            disk: r"E:\".into(),
+            ahead: 1,
+        });
+        assert_eq!(JobRow::new(&second, false).progress, r"2nd in line for E:\");
+        assert_eq!(queued_word(&second).as_deref(), Some("Queued, 2nd"));
         let paused = JobRow::new(&job(3, JobState::Paused, 1_000, 1000), false);
         assert_eq!(paused.state, "Paused");
         assert!(!paused.running && paused.resumable);

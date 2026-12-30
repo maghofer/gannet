@@ -22,6 +22,10 @@ service Agent {
   // leaves the queue. It is listed as paused and never resumes by itself.
   // One that waits to be tried again no longer does, and stays failed.
   rpc PauseJob(JobRef) returns (PauseJobResponse);
+  // Let queued jobs start before all others that wait, once their disks are
+  // free; what runs goes on. Give all targets of a copy: they start together
+  // anyway. Refused (FAILED_PRECONDITION) if none of them is queued.
+  rpc StartNext(JobRefs) returns (StartNextResponse);
   // Run an ended job again (paused, cancelled, failed, interrupted, or done
   // with failures), fetching only what is not verified yet. The old entry
   // leaves the list. Returns the new job.
@@ -1033,6 +1037,23 @@ message JobStatus {
   MoveState move_state = 47;
   // While it runs: the other targets of the same copy wait for this one.
   bool sets_pace = 48;
+  // While it is queued: what for, and its place.
+  QueuePlace queue_place = 49;
+  // Part of `verified`: files that failed at first and were copied when the
+  // job tried them once more at its end, with why the first try failed. A
+  // file in `failed` had that second try too, where one could help.
+  repeated FailedFile second_try = 50;
+}
+
+// One job at a time writes to a disk, and one at a time uses a hard disk,
+// also only to read from it.
+message QueuePlace {
+  // The disk it waits for, as the user knows it (`E:\`, `/mnt/scans`): one
+  // that it copies to or from. Empty if it has no telling name.
+  string disk = 1;
+  // How many others that wait for one of its disks start before it. 0: it is
+  // next.
+  uint32 ahead = 2;
 }
 
 // A move to several targets deletes an original once all targets have it.
@@ -1203,6 +1224,8 @@ message ListJobsResponse {
 message CancelJobResponse {}
 
 message PauseJobResponse {}
+
+message StartNextResponse {}
 
 enum ChecksumFormat {
   // The agent's default: XXH128.

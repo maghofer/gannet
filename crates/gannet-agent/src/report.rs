@@ -150,6 +150,10 @@ pub struct JobReport {
     pub flagged: Vec<FileNote>,
     /// Files that failed (not copied).
     pub failed: Vec<FileNote>,
+    /// Part of `verified`: files that were copied on the second try, and why
+    /// the first one failed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub second_try: Vec<FileNote>,
     /// Empty folders of the source that are at the destination now.
     pub empty_folders: u64,
     /// Entries the sender's scan left out (bad names, links, unreadable).
@@ -271,6 +275,7 @@ mod tests {
                 reason: "changed at source".into(),
             }],
             failed: vec![],
+            second_try: vec![],
             empty_folders: 0,
             sender_skipped: 0,
             left_out: vec![],

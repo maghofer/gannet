@@ -916,6 +916,12 @@ fn has_no_heads(folder: &Path) -> bool {
 
 /// Whether two folders are on the same disk, as far as can be told.
 fn same_disk(a: &Path, b: &Path) -> bool {
+    // Also two partitions of one.
+    let of_a = gannet_sys::hard_disks::hard_disks_of(a);
+    let of_b = gannet_sys::hard_disks::hard_disks_of(b);
+    if of_a.iter().any(|d| of_b.contains(d)) {
+        return true;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;

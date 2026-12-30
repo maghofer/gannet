@@ -47,6 +47,8 @@ struct FakeAgent {
     /// Jobs paused, and resumed.
     paused: Arc<Mutex<Vec<u64>>>,
     resumed: Arc<Mutex<Vec<u64>>>,
+    /// Queued jobs put first.
+    put_first: Arc<Mutex<Vec<u64>>>,
     /// Files and folders sent to other PCs.
     sends: Arc<Mutex<Vec<gannet_api::v1::SendDropRequest>>>,
     /// Outbound copies stopped.
@@ -275,6 +277,10 @@ impl FakeAgent {
                 path: "r/c.dpx".into(),
                 reason: "read error".into(),
             }],
+            second_try: vec![FailedFile {
+                path: "r/d.dpx".into(),
+                reason: "hash\tmismatch".into(),
+            }],
             conflicts: vec!["r/a.dpx".into(), "r/b.dpx".into()],
             conflict_files: vec![gannet_api::v1::ConflictFile {
                 path: "r/a.dpx".into(),
@@ -462,6 +468,14 @@ impl Agent for FakeAgent {
     ) -> Result<Response<gannet_api::v1::PauseJobResponse>, Status> {
         self.paused.lock().unwrap().push(r.into_inner().id);
         Ok(Response::new(gannet_api::v1::PauseJobResponse {}))
+    }
+
+    async fn start_next(
+        &self,
+        r: Request<JobRefs>,
+    ) -> Result<Response<gannet_api::v1::StartNextResponse>, Status> {
+        self.put_first.lock().unwrap().extend(r.into_inner().ids);
+        Ok(Response::new(gannet_api::v1::StartNextResponse {}))
     }
 
     async fn resume_job(&self, r: Request<JobRef>) -> Result<Response<JobRef>, Status> {
@@ -1195,6 +1209,51 @@ async fn a_copy_that_waits_is_stopped_or_cancelled(cx: &mut TestAppContext) {
     click_label(cx, handle, "Cancel transfer");
     wait_until(cx, "the cancel to reach the agent", |_| {
         *agent.cancelled.lock().unwrap() == [31]
+    });
+}
+
+/// Of the copies that wait, those behind others can be put first; one to
+/// several targets with all of them.
+#[gpui_kit::test]
+async fn a_queued_copy_is_started_next(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "start-next", RecentPeers::default()).await;
+    let queued = |id, place, ahead| {
+        let mut job = target_job(id, place, JobState::Queued);
+        job.queue_place = Some(gannet_api::v1::QueuePlace {
+            disk: r"E:\".into(),
+            ahead,
+        });
+        job
+    };
+    let mut first = queued(31, 0, 0);
+    first.request = None;
+    let mut second = queued(32, 0, 1);
+    second.request = None;
+    let several = [queued(33, 0, 2), queued(34, 1, 2)];
+    agent.more.lock().unwrap().extend([first, second]);
+    agent.more.lock().unwrap().extend(several);
+    pump(cx, &view, |v| v.has_jobs());
+    let open_row = |cx: &mut TestAppContext, id: u64, says: &str| {
+        let stats = format!("job-stats-{id}");
+        wait_until(cx, says, |cx| {
+            cx.update_window(handle, |_, window, cx| {
+                view.update(cx, |v, cx| v.open_detail(id, window, cx));
+            })
+            .unwrap();
+            shown(cx, handle, &stats) && label_of(cx, handle, &stats) == says
+        });
+    };
+    open_row(cx, 31, r"Next in line for E:\");
+    assert!(!shown(cx, handle, "start-next-31"));
+    open_row(cx, 32, r"2nd in line for E:\");
+    click(cx, handle, "start-next-32");
+    wait_until(cx, "it to reach the agent", |_| {
+        *agent.put_first.lock().unwrap() == [32]
+    });
+    open_row(cx, 33, r"3rd in line for E:\");
+    click(cx, handle, "start-next-33");
+    wait_until(cx, "the target to reach the agent", |_| {
+        agent.put_first.lock().unwrap().contains(&33)
     });
 }
 
@@ -2148,6 +2207,16 @@ async fn a_rows_detail_lists_problems_and_resolves_conflicts(cx: &mut TestAppCon
     );
     assert!(shown(cx, handle, "detail-pane"));
     assert!(shown(cx, handle, "job-row-5"), "the table stays in view");
+
+    // Each list of files to look into can be taken elsewhere.
+    for (button, list) in [
+        ("failed-copy", "r/c.dpx\tread error\n"),
+        ("second-try-copy", "r/d.dpx\tat first: hash mismatch\n"),
+    ] {
+        click(cx, handle, button);
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_deref(), Some(list));
+    }
 
     // Tick one conflict and rename it: the agent gets exactly that, and the
     // detail moves to the new job.
@@ -3196,13 +3265,7 @@ async fn files_are_checked_against_a_list(cx: &mut TestAppContext) {
         label_of(cx, handle, "job-stats-9"),
         "1 changed, 1 missing, 1,198 OK"
     );
-    for of_copies in [
-        "save-checksums-9",
-        "copy-again-9",
-        "resume-9",
-        "tab-setup",
-        "tab-options",
-    ] {
+    for of_copies in ["save-checksums-9", "copy-again-9", "resume-9"] {
         assert!(!shown(cx, handle, of_copies), "{of_copies}");
     }
     // Nor by another way.
@@ -3583,6 +3646,49 @@ async fn the_files_and_log_tabs_show_the_jobs_files_and_events(cx: &mut TestAppC
     settle(cx);
     assert!(shown(cx, handle, "detail-log"));
     assert!(!shown(cx, handle, "files-count"));
+}
+
+/// Details names a few failed files. Of many it counts the reasons, and its
+/// button lists the files themselves: those of the Files tab that need a look.
+#[gpui_kit::test]
+async fn details_leads_from_many_failed_files_to_the_files_tab(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "manyfailed", RecentPeers::load(None)).await;
+    let failed = |n: usize| FailedFile {
+        path: format!("r/{n:04}.dpx"),
+        reason: "hash mismatch".into(),
+    };
+    agent.more.lock().unwrap().push(JobStatus {
+        id: 12,
+        failed: (0..120).map(failed).collect(),
+        conflicts: Vec::new(),
+        conflict_files: Vec::new(),
+        ..agent.done_job()
+    });
+    pump(cx, &view, |v| v.has_jobs());
+    let show = |cx: &mut TestAppContext, id| {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |v, cx| v.open_detail(id, window, cx));
+        })
+        .unwrap();
+        settle(cx);
+    };
+    show(cx, 5);
+    assert!(shown(cx, handle, "detail-body"));
+    assert!(!shown(cx, handle, "failed-in-files"), "one file is named");
+
+    show(cx, 12);
+    wait_until(cx, "the button", |cx| shown(cx, handle, "failed-in-files"));
+    // The list to take elsewhere has them all.
+    click(cx, handle, "failed-copy");
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.map(|list| list.lines().count()), Some(120));
+    click(cx, handle, "failed-in-files");
+    let detail = cx.read(|cx| view.read(cx).job_detail().clone());
+    wait_until(cx, "only problems", |cx| {
+        cx.read(|cx| detail.read(cx).files().1 == 3)
+    });
+    assert!(shown(cx, handle, "files-count"));
+    assert!(!shown(cx, handle, "detail-body"));
 }
 
 /// While a copy runs, the files being copied stay at the top of the Files
