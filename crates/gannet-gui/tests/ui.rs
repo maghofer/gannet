@@ -251,6 +251,10 @@ impl FakeAgent {
                 path: "r/c.dpx".into(),
                 reason: "read error".into(),
             }],
+            second_try: vec![FailedFile {
+                path: "r/d.dpx".into(),
+                reason: "hash\tmismatch".into(),
+            }],
             conflicts: vec!["r/a.dpx".into(), "r/b.dpx".into()],
             conflict_files: vec![gannet_api::v1::ConflictFile {
                 path: "r/a.dpx".into(),
@@ -2110,6 +2114,16 @@ async fn a_rows_detail_lists_problems_and_resolves_conflicts(cx: &mut TestAppCon
     );
     assert!(shown(cx, handle, "detail-pane"));
     assert!(shown(cx, handle, "job-row-5"), "the table stays in view");
+
+    // Each list of files to look into can be taken elsewhere.
+    for (button, list) in [
+        ("failed-copy", "r/c.dpx\tread error\n"),
+        ("second-try-copy", "r/d.dpx\tat first: hash mismatch\n"),
+    ] {
+        click(cx, handle, button);
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_deref(), Some(list));
+    }
 
     // Tick one conflict and rename it: the agent gets exactly that, and the
     // detail moves to the new job.

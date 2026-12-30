@@ -364,7 +364,10 @@ impl JobDetail {
         }
         let look = self.job.as_ref().is_some_and(|j| {
             !is_running(j)
-                && !(j.conflicts.is_empty() && j.failed.is_empty() && j.flagged.is_empty())
+                && !(j.conflicts.is_empty()
+                    && j.failed.is_empty()
+                    && j.flagged.is_empty()
+                    && j.second_try.is_empty())
         });
         self.tab = if look {
             PanelTab::Status
@@ -484,8 +487,31 @@ impl JobDetail {
             .unwrap_or(usize::MAX)
             .saturating_sub(rows.len().min(LIST_MAX));
         let job = self.id.unwrap_or_default();
+        // Files to look into, here or with other tools.
+        let list = matches!(id, "failed" | "flagged" | "second-try")
+            .then(|| crate::model::list_text(&rows));
+        let title = h_flex()
+            .pb_1()
+            .gap_3()
+            .child(format!("{title} ({total})"))
+            .when_some(list, |this, list| {
+                this.child(
+                    Button::new(SharedString::from(format!("{id}-copy")))
+                        .xsmall()
+                        .outline()
+                        .icon(IconName::Copy)
+                        .label("Copy list")
+                        .tooltip("Copy the paths, each with the reason")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(list.clone()));
+                        }),
+                )
+            });
         Some(
-            section(id, format!("{title} ({total})"), cx)
+            v_flex()
+                .id(id)
+                .gap_1()
+                .child(title)
                 .children(rows.into_iter().take(LIST_MAX).map(|(path, why)| {
                     h_flex()
                         .min_h(FILE_ROW)
@@ -1149,6 +1175,9 @@ impl Render for JobDetail {
                 .collect()
         };
         let flagged = notes(&job.flagged);
+        let second_try = (job.second_try.iter())
+            .map(|f| (f.path.clone(), format!("at first: {}", f.reason)))
+            .collect();
         let renamed: Vec<_> = job
             .renamed
             .iter()
@@ -1181,6 +1210,7 @@ impl Render for JobDetail {
             .children(self.render_conflicts(&job, cx))
             .children(self.render_files("failed", "Failed", failed, cx))
             .children(self.render_files("flagged", "Changed during the copy", flagged, cx))
+            .children(self.render_files("second-try", crate::model::SECOND_TRY, second_try, cx))
             .children(self.render_first_files(
                 "left-out",
                 crate::model::LEFT_OUT,

@@ -41,14 +41,24 @@ changed there is your choice under [If files exist](copying.md#if-files-exist).
 
 ## If files fail
 
-A file that can't be copied or doesn't pass the check doesn't stop the others. When the
-copy has ended, **Details** names each failed file with the reason, such as "hash
-mismatch".
+A file that can't be copied or doesn't pass the check doesn't stop the others. gannet
+tries it once more at the end of the copy. When the copy has ended, **Details** names:
 
-- **Retry failed** copies only these files again. In the terminal, it is
+- **Failed:** files that failed twice, with the reason, such as "hash mismatch".
+- **Copied and verified on the second try:** files that are fine now, with the reason why
+  the first try failed. If this happens often, a disk, a cable or the network may be
+  faulty.
+
+What you can do:
+
+- **Retry failed** copies only the failed files again. In the terminal, it is
   `gannet resume ID`.
-- A damaged file is deleted, so it never stays at the target under its real name.
-- If the same files fail again and again, a disk, a cable or the network may be faulty.
+- **Copy list** puts the files and reasons on the clipboard, for a message or a
+  spreadsheet.
+
+A damaged file is deleted, so it never stays at the target under its real name. A file
+that keeps changing while it is copied is listed as **Changed during the copy**, and not
+tried again at the end.
 
 ## What the lower part shows
 

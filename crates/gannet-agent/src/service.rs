@@ -38,7 +38,7 @@ use gannet_core::filter::{Filter, FrameRange, Glob};
 use gannet_core::journal::SqliteJournal;
 use gannet_core::proto::CopyEnd;
 use gannet_core::receiver::{
-    DirectSink, MetaOptions, OnFinished, Progress, ReceiveConfig, ReceiveReport, Remote,
+    DirectSink, MetaOptions, OnFinished, OnSetAside, Progress, ReceiveConfig, ReceiveReport, Remote,
 };
 use gannet_core::sender::{Sender, StopListening};
 use gannet_core::sources::{Several, Source};
@@ -690,6 +690,9 @@ fn nothing_delivered(r: &ReceiveReport) -> Option<String> {
     })
 }
 
+/// Most files named in the log that failed once.
+const TOLD: usize = 30;
+
 /// How the log starts a line about an entry that the scan left out.
 const LEFT_OUT: &str = "Left out at the source";
 
@@ -722,6 +725,14 @@ impl Job {
         let took = duration(elapsed);
         match outcome {
             Outcome::Done(r) => {
+                for (path, _) in r.second_try.iter().take(TOLD) {
+                    self.note("info", format!("{path} was copied on the second try"));
+                }
+                let more = r.second_try.len().saturating_sub(TOLD) as u64;
+                if more > 0 {
+                    let more = thousands(more);
+                    self.note("info", format!("Copied on the second try: {more} more"));
+                }
                 for (path, why) in r.failed.iter().take(50) {
                     self.note("error", format!("{path} failed: {why}"));
                 }
@@ -996,6 +1007,7 @@ impl Job {
                         .collect()
                 };
                 s.failed = files(r.failed);
+                s.second_try = files(r.second_try);
                 s.flagged = files(r.flagged);
             }
             Some(Outcome::Failed { why, .. }) => {
@@ -1046,6 +1058,7 @@ impl Job {
             bytes_done: self.progress.bytes_done.load(Ordering::Relaxed),
             flagged: Vec::new(),
             failed: Vec::new(),
+            second_try: Vec::new(),
             empty_folders: 0,
             sender_skipped: 0,
             left_out: Vec::new(),
@@ -1113,6 +1126,7 @@ impl Job {
                 r.bytes = d.bytes;
                 r.flagged = notes(&d.flagged);
                 r.failed = notes(&d.failed);
+                r.second_try = notes(&d.second_try);
                 r.empty_folders = d.empty_dirs.len() as u64;
                 r.sender_skipped = d.sender_skipped;
                 r.left_out = d.issues.left_out.iter().map(Into::into).collect();
@@ -3107,6 +3121,12 @@ fn job_files(
                 .map(|p| (p.as_str(), ("kept", "already there"))),
         )
         .collect();
+    let second_try: std::collections::HashMap<&str, String> = (status.second_try.iter())
+        .map(|f| {
+            let note = format!("on the second try; the first one: {}", f.reason);
+            (f.path.as_str(), note)
+        })
+        .collect();
     let all = records.iter().map(|rec| {
         let (state, note) = match notes.get(rec.entry.rel_path.as_str()) {
             Some(&(s, n)) => (s, n),
@@ -3120,7 +3140,7 @@ fn job_files(
                     FileState::Committed => "done",
                     FileState::Failed => "failed",
                 },
-                "",
+                (second_try.get(rec.entry.rel_path.as_str())).map_or("", String::as_str),
             ),
         };
         let amount = activity
