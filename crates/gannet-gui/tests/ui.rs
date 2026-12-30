@@ -66,6 +66,8 @@ struct FakeAgent {
     listed: Arc<Mutex<Vec<String>>>,
     /// Checks started; the last one is job 9, which has ended.
     checks: Arc<Mutex<Vec<gannet_api::v1::CheckFilesRequest>>>,
+    /// Comparisons started; the last one is job 10, which has ended.
+    compared: Arc<Mutex<Vec<gannet_api::v1::CompareFoldersRequest>>>,
     /// More jobs it has: the targets of a copy to several.
     more: Arc<Mutex<Vec<JobStatus>>>,
     /// Targets a move goes on without.
@@ -140,6 +142,28 @@ fn ended_check(r: &gannet_api::v1::CheckFilesRequest) -> JobStatus {
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+/// A comparison of `r` that found a file with other contents.
+fn ended_comparison(r: &gannet_api::v1::CompareFoldersRequest) -> JobStatus {
+    let of_list = ended_check(&gannet_api::v1::CheckFilesRequest {
+        manifest: String::new(),
+        folder: r.copy.clone(),
+    });
+    JobStatus {
+        id: 10,
+        source: r.original.clone(),
+        failed: of_list.failed[..1].to_vec(),
+        files_failed: 1,
+        check: Some(gannet_api::v1::CheckResult {
+            original: r.original.clone(),
+            ok: 1_199,
+            missing: 0,
+            unlisted: 1,
+            ..of_list.check.clone().unwrap()
+        }),
+        ..of_list
     }
 }
 
@@ -314,6 +338,18 @@ impl Agent for FakeAgent {
         Ok(Response::new(JobRef { id: 9 }))
     }
 
+    async fn compare_folders(
+        &self,
+        r: Request<gannet_api::v1::CompareFoldersRequest>,
+    ) -> Result<Response<JobRef>, Status> {
+        let r = r.into_inner();
+        if r.original == r.copy {
+            return Err(Status::invalid_argument("both are the same folder"));
+        }
+        self.compared.lock().unwrap().push(r);
+        Ok(Response::new(JobRef { id: 10 }))
+    }
+
     async fn plan_checksums(
         &self,
         r: Request<gannet_api::v1::PlanChecksumsRequest>,
@@ -391,6 +427,7 @@ impl Agent for FakeAgent {
         let job = match r.into_inner().id {
             5 => self.done_job(),
             9 => ended_check(self.checks.lock().unwrap().last().unwrap()),
+            10 => ended_comparison(self.compared.lock().unwrap().last().unwrap()),
             id => {
                 let more = self.more.lock().unwrap();
                 let one = more.iter().find(|j| j.id == id).cloned();
@@ -413,6 +450,7 @@ impl Agent for FakeAgent {
                     jobs.extend(ended_jobs());
                 }
                 jobs.extend(self.checks.lock().unwrap().last().map(ended_check));
+                jobs.extend(self.compared.lock().unwrap().last().map(ended_comparison));
                 jobs.extend(self.more.lock().unwrap().iter().cloned());
                 jobs
             },
@@ -3195,7 +3233,7 @@ async fn files_are_checked_against_a_list(cx: &mut TestAppContext) {
         click(cx, handle, row);
         click(cx, handle, "picker-accept");
     };
-    click(cx, handle, "check-files");
+    choose_check(cx, handle, "With a checksum list…");
     pick(cx, "picker-row-2");
     wait_until(cx, "why it is no list", |cx| {
         shown(cx, handle, "check-error")
@@ -3251,6 +3289,81 @@ async fn files_are_checked_against_a_list(cx: &mut TestAppContext) {
     click(cx, handle, "check-cancel");
     assert!(!shown(cx, handle, "check-folder"));
     assert_eq!(agent.checks.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Choose `item` in the menu of Check files.
+fn choose_check(cx: &mut TestAppContext, handle: AnyWindowHandle, item: &str) {
+    click(cx, handle, "check-files");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let at = window.find_by_label(item).bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    settle(cx);
+}
+
+/// Compare two folders…: both are chosen in the dialog, what the agent has
+/// against them is said there, and the row tells of folders, not of a list.
+#[gpui_kit::test]
+async fn two_folders_are_compared(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "compare", RecentPeers::load(None)).await;
+    pump(cx, &view, |v| v.has_jobs());
+    let dir = scans("compare");
+    let copy = dir.join("reel_1");
+    let pick = |cx: &mut TestAppContext, button: &str, folder: &std::path::Path, row: &str| {
+        click(cx, handle, button);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+            folder.display().to_string(),
+        ));
+        wait_until(cx, "the picker", |cx| shown(cx, handle, "picker-path"));
+        press(cx, handle, PASTE);
+        picker_at(cx, handle, folder, Some(row));
+        click(cx, handle, "picker-accept");
+        assert!(!shown(cx, handle, "picker-path"));
+    };
+    choose_check(cx, handle, "Compare two folders…");
+    // Nothing to do before both are chosen.
+    pick(cx, "compare-change-original", &dir, "reel_1");
+    click(cx, handle, "compare-start");
+    assert!(shown(cx, handle, "compare-start"));
+
+    pick(cx, "compare-change-copy", &dir, "reel_1");
+    click(cx, handle, "compare-start");
+    wait_until(cx, "why not", |cx| shown(cx, handle, "compare-error"));
+    assert!(agent.compared.lock().unwrap().is_empty());
+
+    pick(cx, "compare-change-copy", &copy, "sound");
+    assert!(!shown(cx, handle, "compare-error"));
+    let (dir_text, copy_text) = (dir.display().to_string(), copy.display().to_string());
+    assert_eq!(label_of(cx, handle, "compare-original"), dir_text);
+    assert_eq!(label_of(cx, handle, "compare-copy"), copy_text);
+    click(cx, handle, "compare-start");
+    wait_until(cx, "its row", |cx| shown(cx, handle, "job-row-10"));
+    wait_until(cx, "the pane", |cx| shown(cx, handle, "job-stats-10"));
+    assert!(!shown(cx, handle, "compare-start"));
+    {
+        let compared = agent.compared.lock().unwrap();
+        assert_eq!(compared.len(), 1);
+        assert_eq!(compared[0].original, dir_text);
+        assert_eq!(compared[0].copy, copy_text);
+    }
+    assert_eq!(
+        label_of(cx, handle, "job-stats-10"),
+        "1 different, 1,199 the same · 1 file is only in the copy"
+    );
+    for of_copies in ["save-checksums-10", "copy-again-10", "resume-10"] {
+        assert!(!shown(cx, handle, of_copies), "{of_copies}");
+    }
+
+    // Once more, the same two.
+    click(cx, handle, "check-again-10");
+    assert_eq!(label_of(cx, handle, "compare-original"), dir_text);
+    assert_eq!(label_of(cx, handle, "compare-copy"), copy_text);
+    click(cx, handle, "compare-cancel");
+    assert!(!shown(cx, handle, "compare-copy"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

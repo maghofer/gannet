@@ -724,6 +724,7 @@ impl JobDetail {
         let hash = (self.job.as_ref().and_then(|j| j.check.as_ref()))
             .map_or("XXH3-128", |c| c.checksum.as_str())
             .to_owned();
+        let compared = self.job.as_ref().is_some_and(crate::model::is_comparison);
         let first_load = list.loading && !list.fetched;
         let empty = (!first_load && list.files.is_empty() && list.error.is_none()).then(|| {
             div()
@@ -758,7 +759,7 @@ impl JobDetail {
                         list.files
                             .iter()
                             .enumerate()
-                            .map(|(ix, f)| file_row(ix, f, &hash, cx)),
+                            .map(|(ix, f)| file_row(ix, f, &hash, compared, cx)),
                     )
                     .when(more > 0, |this| {
                         this.child(
@@ -821,6 +822,7 @@ fn file_row(
     ix: usize,
     f: &gannet_api::v1::JobFile,
     hash_kind: &str,
+    compared: bool,
     cx: &Context<'_, JobDetail>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -838,7 +840,10 @@ fn file_row(
         "changed" => ("Changed", sem.attention),
         "conflict" => ("Differs", sem.attention),
         "kept" => ("Kept", dim),
-        // Of a check.
+        // Of a check, first of one without a list.
+        "ok" if compared => ("The same", sem.done),
+        "different" if compared => ("Different", sem.failed),
+        "unlisted" if compared => ("Only in the copy", dim),
         "ok" => ("OK", sem.done),
         "checking" => ("Reading", theme.link),
         "different" => ("Changed", sem.failed),

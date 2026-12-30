@@ -48,7 +48,7 @@ verified with. gannet names what it leaves out:
 
 ## Check files against a list
 
-1. Click **Check files…** and choose the list.
+1. Click **Check files**, then **With a checksum list…**, and choose the list.
 2. gannet looks for the files in the list's folder. **Change folder…** picks another one.
 3. Click **Start**.
 
@@ -72,6 +72,8 @@ Files in the folder that the list doesn't have are counted too, but are not a pr
 A check is a transfer like any other: it waits for others on the same disk and goes on
 when you close the window. You can cancel it, but not pause it. If the agent stops, the
 check starts over when it runs again. **Check again…** repeats it.
+
+Without a list, you can [compare the files with the originals](comparing.md).
 
 ## Lists from other programs
 

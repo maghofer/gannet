@@ -10,6 +10,7 @@ Pick what you want to do. Each page is short and stands on its own. New to ganne
 | Set up a copy, choose files, use filters, copy to several drives, or move files | [Copying files](guide/copying.md) |
 | Follow, pause, resume or cancel a transfer | [Following transfers](guide/transfers.md) |
 | Save a list of checksums, or check files against one | [Checksum lists](guide/checksums.md) |
+| Find out whether a copy is the same as the original, also one made without gannet | [Compare two folders](guide/comparing.md) |
 | <a id="paste-with-gannet"></a>Copy from the right-click menu or with a shortcut | [Copy and paste with gannet](guide/paste.md) |
 | <a id="copying-from-the-command-line"></a>Use the terminal | [Command line](guide/command-line.md) |
 

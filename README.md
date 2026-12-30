@@ -31,8 +31,11 @@ backup program.
 - **Copies to several targets at once.** The source is read only once, and every target
   is verified by itself. If one is full or unplugged, the others go on.
 - **Saves and checks checksum lists.** gannet writes the checksums of a copy to a text
-  file that `xxh128sum` can read. **Check files…** (`gannet check`) compares files with
+  file that `xxh128sum` can read. **Check files** (`gannet check`) compares files with
   such a list, and also takes lists from `md5sum`, `sha1sum` and `sha256sum`.
+- **Compares two folders.** gannet reads both and names each file that differs or is
+  missing in the copy (`gannet compare`). This also works for copies made with Explorer,
+  robocopy or rsync.
 - **Says what is missing.** gannet names the files a copy has to leave out, with the
   reason, and warns about missing frames in image sequences.
 - **Finds your other PCs.** PCs that are visible on the same network find each other, and

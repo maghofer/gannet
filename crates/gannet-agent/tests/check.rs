@@ -1,5 +1,5 @@
-//! Checking files against a checksum list through the local API: what comes
-//! out, that it stays after a restart, and that an ended check is never
+//! Checking files against a checksum list, or a folder against its copy,
+//! through the local API: what comes out, that it stays after a restart, and that an ended check is never
 //! taken for a copy.
 
 use std::path::Path;
@@ -11,9 +11,9 @@ use gannet_api::tonic::Code;
 use gannet_api::tonic::transport::Channel;
 use gannet_api::v1::agent_client::AgentClient;
 use gannet_api::v1::{
-    CheckFilesRequest, CheckResult, ConflictPolicy, JobFilesRequest, JobRef, JobState, JobStatus,
-    ListJobsRequest, PlanCheckRequest, PlanChecksumsRequest, ResolveConflictsRequest,
-    SaveChecksumsRequest, SubmitJobRequest,
+    CheckFilesRequest, CheckResult, CompareFoldersRequest, ConflictPolicy, JobFilesRequest, JobRef,
+    JobState, JobStatus, ListJobsRequest, PlanCheckRequest, PlanChecksumsRequest,
+    ResolveConflictsRequest, SaveChecksumsRequest, SubmitJobRequest,
 };
 use tokio_stream::StreamExt;
 
@@ -273,4 +273,108 @@ async fn what_is_no_list_is_refused_at_once() {
     }
     let jobs = c.list_jobs(ListJobsRequest {}).await.unwrap().into_inner();
     assert!(jobs.jobs.is_empty());
+}
+
+/// Both folders, compared through a request of its own.
+fn both(original: &Path, copy: &Path) -> CompareFoldersRequest {
+    CompareFoldersRequest {
+        original: text(original),
+        copy: text(copy),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_is_compared_with_its_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut c, _) = agent(tmp.path(), 1).await;
+    let (original, copy) = (tmp.path().join("reel"), tmp.path().join("by hand"));
+    for dir in [&original, &copy] {
+        std::fs::create_dir_all(dir.join("Clips")).unwrap();
+        std::fs::write(dir.join("Clips/a ö.mov"), vec![1; 70_000]).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
+    }
+    let request = both(&original, &copy);
+    let id = c.compare_folders(request.clone()).await.unwrap();
+    let good = ended(&mut c, id.into_inner().id).await;
+    assert_eq!(good.state, JobState::Done as i32);
+    assert_eq!(
+        (&good.source, &good.dest),
+        (&request.original, &request.copy)
+    );
+    // Each file counts once, though it is read twice.
+    assert_eq!((good.bytes_done, good.bytes_total), (70_005, 70_005));
+    let result = CheckResult {
+        original: request.original.clone(),
+        folder: request.copy.clone(),
+        checksum: "XXH128".into(),
+        ok: 2,
+        ..Default::default()
+    };
+    assert_eq!(good.check, Some(result.clone()));
+
+    std::fs::write(copy.join("notes.txt"), b"HELLO").unwrap();
+    std::fs::write(copy.join("new.txt"), b"x").unwrap();
+    std::fs::remove_file(copy.join("Clips/a ö.mov")).unwrap();
+    let again = JobRef { id: good.id };
+    let id = c.resume_job(again).await.unwrap().into_inner().id;
+    let bad = ended(&mut c, id).await;
+    let worse = CheckResult {
+        ok: 0,
+        changed: 1,
+        missing: 1,
+        unlisted: 1,
+        ..result
+    };
+    assert_eq!(bad.check, Some(worse.clone()));
+    let all = [
+        "different notes.txt",
+        "missing Clips/a ö.mov",
+        "unlisted new.txt",
+    ];
+    assert_eq!(states(&mut c, bad.id, false).await, all);
+    assert_eq!(std::fs::read(copy.join("notes.txt")).unwrap(), b"HELLO");
+
+    // Another agent on the same state still has it, and can do it again.
+    let (mut c, _) = agent(tmp.path(), 2).await;
+    let jobs = c.list_jobs(ListJobsRequest {}).await.unwrap().into_inner();
+    let [past] = &jobs.jobs[..] else {
+        panic!("the first gave way: {jobs:?}");
+    };
+    assert_eq!(past.check, Some(worse.clone()));
+    assert_eq!(states(&mut c, past.id, false).await, all);
+    let last = past.log.last().unwrap();
+    assert!(last.text.contains("0 the same, 1 different"), "{last:?}");
+    let id = c.resume_job(JobRef { id: past.id }).await.unwrap();
+    let again = ended(&mut c, id.into_inner().id).await;
+    assert_eq!(again.check, Some(worse));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_folders_have_to_be_apart_to_be_compared() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut c, _) = agent(tmp.path(), 1).await;
+    let (a, inside) = (tmp.path().join("a"), tmp.path().join("a").join("b"));
+    // Its name only starts the same.
+    let beside = tmp.path().join("a2");
+    for dir in [&inside, &beside] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (request, why) in [
+        (both(&a, &a), "the same folder"),
+        (both(&a, &inside.join("..")), "the same folder"),
+        (both(&a, &inside), "is inside"),
+        (both(&inside, &a), "is inside"),
+        (both(&a, &tmp.path().join("gone")), "cannot open"),
+        (both(Path::new("a"), &beside), "full path"),
+        (both(Path::new(""), &beside), "full path"),
+        (both(&a, Path::new("")), "full path"),
+    ] {
+        let e = c.compare_folders(request.clone()).await.unwrap_err();
+        assert!(e.message().contains(why), "{request:?}: {e}");
+    }
+    let jobs = c.list_jobs(ListJobsRequest {}).await.unwrap().into_inner();
+    assert!(jobs.jobs.is_empty());
+    let id = c.compare_folders(both(&a, &beside)).await.unwrap();
+    let empty = ended(&mut c, id.into_inner().id).await;
+    assert_eq!((empty.state, empty.files_total), (JobState::Done as i32, 0));
 }

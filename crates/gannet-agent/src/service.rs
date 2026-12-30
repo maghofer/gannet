@@ -26,7 +26,9 @@ use gannet_api::v1::{
     StartNextResponse, StartedJobs, SubmitJobRequest, TrustedDevice as ApiTrusted, TrustedList,
     UpdateSettingsResponse, Visibility,
 };
-use gannet_api::v1::{CheckFilesRequest, CheckPlan, CopyEnd as ApiCopyEnd, PlanCheckRequest};
+use gannet_api::v1::{
+    CheckFilesRequest, CheckPlan, CompareFoldersRequest, CopyEnd as ApiCopyEnd, PlanCheckRequest,
+};
 use gannet_api::v1::{
     ChecksumFormat, ChecksumsPlan, PlanChecksumsRequest, QuitRequest, QuitResponse,
     SaveChecksumsRequest, SaveChecksumsUpdate, SavedChecksums,
@@ -867,15 +869,23 @@ impl Job {
             self.note(
                 "info",
                 format!(
-                    "Files in the folder that are not in the list: {}{}",
+                    "Files {}: {}{}",
+                    match check.spec.is_comparison() {
+                        true => "that are only in the copy",
+                        false => "in the folder that are not in the list",
+                    },
                     if n.unlisted_more { "more than " } else { "" },
                     thousands(n.unlisted)
                 ),
             );
         }
         let bytes = self.progress.bytes_done.load(Ordering::Relaxed);
+        let (ok, changed) = match check.spec.is_comparison() {
+            true => ("the same", "different"),
+            false => ("OK", "changed"),
+        };
         let mut end = format!(
-            "Finished in {took}: {} OK, {} changed, {} missing, {} unreadable, {} not checked",
+            "Finished in {took}: {} {ok}, {} {changed}, {} missing, {} unreadable, {} not checked",
             thousands(n.ok),
             thousands(n.changed),
             thousands(n.missing),
@@ -2382,31 +2392,27 @@ impl AgentService {
         }
     }
 
-    /// Check the files in `folder` (empty: where the list says) against the
-    /// list `manifest`. `again` is the key of an earlier run of the same
-    /// check, which this one replaces.
-    fn start_check(
-        &self,
-        manifest: &str,
-        folder: &str,
-        again: Option<String>,
-    ) -> Result<u64, Status> {
-        let manifest = read_manifest(manifest)?;
-        let folder = if folder.is_empty() {
-            manifest.default_folder()
+    /// Check the files in the folder of `asked` (empty: where the list says)
+    /// against its list, or compare them with the originals. `again` is the
+    /// key of an earlier run of the same check, which this one replaces.
+    fn start_check(&self, asked: &CheckSpec, again: Option<String>) -> Result<u64, Status> {
+        let (checking, folder, disks) = if asked.is_comparison() {
+            let original = readable_folder(&asked.original)?;
+            let copy = readable_folder(&asked.folder)?;
+            not_nested(&original, &copy)?;
+            let mut disks = disks::used_by(&original);
+            disks.extend(disks::used_by(&copy));
+            (Checking::compare(&original, &copy), copy, disks)
         } else {
-            PathBuf::from(folder)
+            let manifest = read_manifest(&asked.manifest)?;
+            let folder = match asked.folder.is_empty() {
+                true => manifest.default_folder().display().to_string(),
+                false => asked.folder.clone(),
+            };
+            let folder = readable_folder(&folder)?;
+            let disks = disks::used_by(&folder);
+            (Checking::new(manifest, &folder), folder, disks)
         };
-        if !folder.is_absolute() {
-            return Err(Status::invalid_argument("give the folder's full path"));
-        }
-        if let Err(e) = std::fs::read_dir(&folder) {
-            return Err(Status::failed_precondition(format!(
-                "cannot open {}: {e}",
-                folder.display()
-            )));
-        }
-        let checking = Checking::new(manifest, &folder);
         let spec = checking.spec.clone();
         let started_at = SystemTime::now();
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
@@ -2418,7 +2424,7 @@ impl AgentService {
                 .map_or(0, |d| d.as_nanos());
             journal_key(
                 "check",
-                &spec.manifest,
+                spec.against(),
                 &format!("{nanos} {id}"),
                 &spec.folder,
             )
@@ -2427,13 +2433,13 @@ impl AgentService {
             id,
             key: key.clone(),
             from: "local".into(),
-            source: spec.manifest.clone(),
+            source: spec.against().to_owned(),
             dest: spec.folder.clone(),
-            folder: folder.clone(),
+            folder,
             started: Mutex::new(Instant::now()),
             started_at,
             progress: Arc::new(Progress::default()),
-            disks: disks::used_by(&folder),
+            disks,
             served: None,
             check: Some(checking),
             check_failed: Mutex::default(),
@@ -2456,9 +2462,10 @@ impl AgentService {
             let mut jobs = lock(&self.inner.jobs);
             let same = |j: &Job| j.check.as_ref().is_some_and(|c| c.spec == spec);
             if jobs.values().any(|j| same(j) && j.is_running()) {
-                return Err(Status::failed_precondition(
-                    "the same check is already running",
-                ));
+                return Err(Status::failed_precondition(match spec.is_comparison() {
+                    true => "the same comparison is already running",
+                    false => "the same check is already running",
+                }));
             }
             jobs.insert(id, Arc::clone(&job));
         }
@@ -2466,7 +2473,7 @@ impl AgentService {
         let jobs_dir = self.inner.state_dir.join("jobs");
         let start = JobStart {
             from: job.from.clone(),
-            root: spec.manifest.clone(),
+            root: spec.against().to_owned(),
             sub_path: String::new(),
             dest: spec.folder.clone(),
             started_unix: report::unix_secs(started_at),
@@ -2500,7 +2507,7 @@ impl AgentService {
         }
         if job.check.is_some() {
             return Err(Status::failed_precondition(
-                "a check can't be paused; cancel it, and check again from the start",
+                "a check can't be paused; cancel it, and start it again from the beginning",
             ));
         }
         job.pausing.store(true, Ordering::Relaxed);
@@ -2670,7 +2677,7 @@ impl AgentService {
     /// job.
     fn resume_job(&self, id: u64) -> Result<u64, Status> {
         if let Some((spec, key)) = self.ended_check(id)? {
-            let new = self.start_check(&spec.manifest, &spec.folder, Some(key))?;
+            let new = self.start_check(&spec, Some(key))?;
             self.forget(&[id]);
             return Ok(new);
         }
@@ -2812,6 +2819,7 @@ impl AgentService {
             let spec = CheckSpec {
                 manifest: check.manifest.clone(),
                 folder: check.folder.clone(),
+                original: check.original.clone(),
             };
             Some((spec, p.key.clone()))
         }))
@@ -3004,6 +3012,42 @@ fn read_manifest(path: &str) -> Result<Manifest, Status> {
     Manifest::read(path).map_err(Status::failed_precondition)
 }
 
+/// The folder at `path`, which can be opened.
+fn readable_folder(path: &str) -> Result<PathBuf, Status> {
+    let folder = PathBuf::from(path);
+    if !folder.is_absolute() {
+        return Err(Status::invalid_argument("give the folder's full path"));
+    }
+    match std::fs::read_dir(&folder) {
+        Ok(_) => Ok(folder),
+        Err(e) => Err(Status::failed_precondition(format!(
+            "cannot open {path}: {e}"
+        ))),
+    }
+}
+
+/// Refuse to compare a folder with itself or with a part of it.
+fn not_nested(original: &Path, copy: &Path) -> Result<(), Status> {
+    let (a, b) = (real_place(original), real_place(copy));
+    if a == b {
+        return Err(Status::invalid_argument(
+            "both are the same folder; choose two different ones",
+        ));
+    }
+    let (inner, outer) = if Path::new(&b).starts_with(&a) {
+        (copy, original)
+    } else if Path::new(&a).starts_with(&b) {
+        (original, copy)
+    } else {
+        return Ok(());
+    };
+    Err(Status::invalid_argument(format!(
+        "{} is inside {}; choose two separate folders",
+        inner.display(),
+        outer.display()
+    )))
+}
+
 /// Run the check `job` to its end and leave its report and results in
 /// `jobs_dir`.
 fn run_check(inner: &Inner, job: &Job, jobs_dir: &Path) {
@@ -3011,7 +3055,10 @@ fn run_check(inner: &Inner, job: &Job, jobs_dir: &Path) {
     *lock(&job.started) = Instant::now();
     job.note(
         "info",
-        format!("Started: files in {} against {}", job.dest, job.source),
+        match checking.spec.is_comparison() {
+            true => format!("Started: {} compared with {}", job.source, job.dest),
+            false => format!("Started: files in {} against {}", job.dest, job.source),
+        },
     );
     let outcome = match checking.live().map(|c| c.run(&job.progress)) {
         Some(Ok(_)) => Outcome::Checked,
@@ -3656,10 +3703,34 @@ impl Agent for AgentService {
     ) -> Result<Response<JobRef>, Status> {
         let r = req.into_inner();
         let agent = self.clone();
-        let id =
-            tokio::task::spawn_blocking(move || agent.start_check(&r.manifest, &r.folder, None))
-                .await
-                .map_err(|e| Status::internal(e.to_string()))??;
+        let spec = CheckSpec {
+            manifest: r.manifest,
+            folder: r.folder,
+            original: String::new(),
+        };
+        let id = tokio::task::spawn_blocking(move || agent.start_check(&spec, None))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))??;
+        Ok(Response::new(JobRef { id }))
+    }
+
+    async fn compare_folders(
+        &self,
+        req: Request<CompareFoldersRequest>,
+    ) -> Result<Response<JobRef>, Status> {
+        let r = req.into_inner();
+        if r.original.is_empty() {
+            return Err(Status::invalid_argument("give the folder's full path"));
+        }
+        let agent = self.clone();
+        let spec = CheckSpec {
+            manifest: String::new(),
+            folder: r.copy,
+            original: r.original,
+        };
+        let id = tokio::task::spawn_blocking(move || agent.start_check(&spec, None))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))??;
         Ok(Response::new(JobRef { id }))
     }
 

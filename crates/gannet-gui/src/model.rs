@@ -288,15 +288,25 @@ pub fn is_move(job: &JobStatus) -> bool {
     job.request.as_ref().is_some_and(|r| r.r#move)
 }
 
-/// Whether the job checks files against a checksum list, and copies none.
+/// Whether the job checks files, against a checksum list or their originals,
+/// and copies none.
 pub fn is_check(job: &JobStatus) -> bool {
     job.check.is_some()
 }
 
+/// Whether the job compares a folder with its copy: a check without a list.
+pub fn is_comparison(job: &JobStatus) -> bool {
+    job.check.as_ref().is_some_and(|c| !c.original.is_empty())
+}
+
 /// What a check found wrong: "2 changed, 1 missing"; empty if nothing.
 pub fn check_problems(c: &CheckResult) -> String {
+    let changed = match c.original.is_empty() {
+        true => "changed",
+        false => "different",
+    };
     [
-        (c.changed, "changed"),
+        (c.changed, changed),
         (c.missing, "missing"),
         (c.unreadable, "unreadable"),
         (c.not_checked, "not checked"),
@@ -582,9 +592,12 @@ impl JobRow {
             _ => "Calculating time left…".to_owned(),
         };
         let checked = job.check.as_ref();
+        let compared = is_comparison(job);
         let progress = match status {
             RowStatus::Draft => String::new(),
-            RowStatus::Running if checked.is_some() && !known => "Reading the list…".to_owned(),
+            RowStatus::Running if checked.is_some() && !compared && !known => {
+                "Reading the list…".to_owned()
+            }
             RowStatus::Cancelled if checked.is_some() => "Cancelled, with no result".to_owned(),
             RowStatus::Interrupted if checked.is_some() => "Interrupted, with no result".to_owned(),
             RowStatus::Queued => match (&job.queue_place, disk_of(&job.dest)) {
@@ -633,16 +646,24 @@ impl JobRow {
             RowStatus::Done | RowStatus::DoneWithErrors if let Some(c) = checked => {
                 let mut text = match check_problems(c) {
                     none if none.is_empty() => match c.ok {
+                        0 if compared => "The original has no files".to_owned(),
+                        1 if compared => "The file is the same in both".to_owned(),
+                        n if compared => format!("All {} files are the same", thousands(n)),
                         1 => "The file is OK".to_owned(),
                         n => format!("All {} files are OK", thousands(n)),
                     },
+                    bad if compared => format!("{bad}, {} the same", thousands(c.ok)),
                     bad => format!("{bad}, {} OK", thousands(c.ok)),
                 };
                 if c.unlisted > 0 {
                     text += &format!(
-                        " · {}{} not in the list",
+                        " · {}{} {}",
                         if c.unlisted_more { "more than " } else { "" },
-                        count(c.unlisted, "file is", "files are")
+                        count(c.unlisted, "file is", "files are"),
+                        match compared {
+                            true => "only in the copy",
+                            false => "not in the list",
+                        }
                     );
                 }
                 text
@@ -743,6 +764,9 @@ impl JobRow {
             id: job.id,
             status,
             state: match status {
+                RowStatus::Done if compared && job.files_total == 0 => "No files",
+                RowStatus::Done if compared => "All the same",
+                RowStatus::DoneWithErrors if compared => "Differences found",
                 RowStatus::Done if checked.is_some() => "All OK",
                 RowStatus::DoneWithErrors if checked.is_some() => "Problems found",
                 _ => status.label(),
@@ -1445,6 +1469,9 @@ pub fn detail_title(job: &JobStatus) -> (String, String) {
             .unwrap_or(&job.source)
             .to_owned()
     };
+    if is_comparison(job) {
+        return (name, format!("Comparison · job {}", job.id));
+    }
     if is_check(job) {
         return (name, format!("Check · job {}", job.id));
     }
@@ -1572,19 +1599,29 @@ pub fn detail_facts(job: &JobStatus) -> Vec<(&'static str, String)> {
         facts.push(("Speed", format!("{}/s", human_bytes(rate(job)))));
     }
     if let Some(c) = &job.check {
+        let compared = is_comparison(job);
         if job.state == JobState::Done as i32 {
+            let (ok, changed, others) = match compared {
+                true => ("The same", "Different", "Only in the copy"),
+                false => ("OK", "Changed", "Not in the list"),
+            };
             for (label, n) in [
-                ("OK", c.ok),
-                ("Changed", c.changed),
+                (ok, c.ok),
+                (changed, c.changed),
                 ("Missing", c.missing),
                 ("Unreadable", c.unreadable),
                 ("Not checked", c.not_checked),
-                ("Not in the list", c.unlisted),
+                (others, c.unlisted),
             ] {
                 if n > 0 {
                     facts.push((label, thousands(n)));
                 }
             }
+        }
+        if compared {
+            let how = "Each file read from both folders and the contents compared";
+            facts.push(("Compared", how.to_owned()));
+            return facts;
         }
         facts.push((
             "Checked",
@@ -2060,6 +2097,49 @@ mod tests {
         let row = JobRow::new(&j, false);
         assert_eq!(row.progress, "Cancelled, with no result");
         assert!(!row.can_copy_again && !row.resumable);
+    }
+
+    #[test]
+    fn a_comparison_says_what_differs() {
+        let mut j = job(3, JobState::Done, 10_000_000_000, 8_000);
+        (j.from, j.files_total) = ("local".into(), 1201);
+        j.source = "/data/reel1".into();
+        j.check = Some(CheckResult {
+            original: "/data/reel1".into(),
+            ok: 1200,
+            unlisted: 2,
+            ..Default::default()
+        });
+        assert_eq!(detail_title(&j).0, "reel1");
+        let row = JobRow::new(&j, false);
+        assert_eq!(
+            row.progress,
+            "All 1,200 files are the same · 2 files are only in the copy"
+        );
+        assert_eq!((row.status, row.state), (RowStatus::Done, "All the same"));
+
+        let c = j.check.as_mut().unwrap();
+        (c.changed, c.missing, c.unlisted) = (1, 2, 0);
+        j.failed = vec![Default::default(); 3];
+        let row = JobRow::new(&j, false);
+        assert_eq!(row.progress, "1 different, 2 missing, 1,200 the same");
+        assert_eq!(row.state, "Differences found");
+        let facts = detail_facts(&j);
+        let labels: Vec<&str> = facts.iter().skip(4).map(|(l, _)| *l).collect();
+        assert_eq!(labels, ["The same", "Different", "Missing", "Compared"]);
+
+        // Two folders picked by mistake are not said to be the same.
+        j.failed.clear();
+        j.files_total = 0;
+        j.check = Some(CheckResult {
+            original: "/data/empty".into(),
+            ..Default::default()
+        });
+        let row = JobRow::new(&j, false);
+        assert_eq!(
+            (row.progress.as_str(), row.state),
+            ("The original has no files", "No files")
+        );
     }
 
     #[test]

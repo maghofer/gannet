@@ -450,6 +450,7 @@ pub(crate) fn finished_text(ended: &[JobStatus]) -> (&'static str, String, bool)
         (_, []) => {
             let (text, ok) = checks_text(&checks);
             let title = match checks.len() {
+                1 if crate::model::is_comparison(&checks[0]) => "Comparison finished",
                 1 => "Check finished",
                 _ => "Checks finished",
             };
