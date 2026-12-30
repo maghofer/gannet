@@ -60,22 +60,20 @@ changed there is your choice under [If files exist](copying.md#if-files-exist).
 ## If files fail
 
 A file that can't be copied or doesn't pass the check doesn't stop the others. gannet
-tries it once more at the end of the copy. When the copy has ended, **Details** names:
+tries it once more at the end of the copy. When the copy has ended, **Details** says:
 
-- **Failed:** files that failed twice, with the reason, such as "hash mismatch".
+- **Failed:** how many files failed twice, and why, such as "hash mismatch". **Show in
+  Files** leads to the files themselves, under **Needs a look**.
 - **Copied and verified on the second try:** files that are fine now, with the reason why
   the first try failed. If this happens often, a disk, a cable or the network may be
   faulty.
-
-If one of these lists has more than 8 files, **Details** says how many had which reason.
 
 What you can do:
 
 - **Retry failed** copies only the failed files again. In the terminal, it is
   `gannet resume ID`.
-- **Show in Files** lists every failed file. It is there when **Details** names only some.
-- **Copy list** puts all files and reasons on the clipboard, for a message or a
-  spreadsheet.
+- **Copy list**, under **Needs a look**, puts all of its files and the reasons on the
+  clipboard, for a message or a spreadsheet.
 
 A damaged file is deleted, so it never stays at the target under its real name. A file
 that keeps changing while it is copied is listed as **Changed during the copy**, and not
@@ -86,7 +84,8 @@ tried again at the end.
 - **Speed graph.** Its scale fits most of the copy. A short burst that was much faster
   runs out of the top, and **peak** says how fast it was.
 - **Files.** Each file on its way has a bar. With **Read back** on, the bar turns green
-  while the file is read again. **Needs a look** shows only files with a problem.
+  while the file is read again. **Needs a look** shows only files with a problem,
+  and the number on it says how many there are.
 - **Details.** What needs a decision comes first. Below it are the result and, beside it,
   the options the transfer was started with.
 - **Log.** Says when each file was in place and how long it took. It groups the frames of

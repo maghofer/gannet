@@ -3140,12 +3140,13 @@ fn job_files(
     use gannet_api::v1::{JobFile, JobFiles};
     use gannet_core::journal::{Journal, SqliteJournal};
     use gannet_core::lifecycle::FileState;
-    if !journal.exists() {
-        return Ok(JobFiles::default());
-    }
-    let mut records = SqliteJournal::open(journal)
-        .and_then(|mut j| j.records())
-        .map_err(|e| Status::internal(format!("cannot read the job's journal: {e}")))?;
+    let mut records = if journal.exists() {
+        SqliteJournal::open(journal)
+            .and_then(|mut j| j.records())
+            .map_err(|e| Status::internal(format!("cannot read the job's journal: {e}")))?
+    } else {
+        Vec::new()
+    };
     let copying: std::collections::HashSet<u64> = activity
         .map(|a| a.receiving.iter().chain(&a.arrived).copied().collect())
         .unwrap_or_default();
@@ -3196,6 +3197,25 @@ fn job_files(
             (f.path.as_str(), note)
         })
         .collect();
+    // Not every failure is of a file in the journal: a folder that couldn't be
+    // made is not. These come first.
+    let mut apart = Vec::new();
+    if !(status.failed.is_empty() && status.flagged.is_empty()) {
+        let known: std::collections::HashSet<&str> = records
+            .iter()
+            .map(|rec| rec.entry.rel_path.as_str())
+            .collect();
+        let failed = status.failed.iter().map(|f| (f, "failed"));
+        let named = failed.chain(status.flagged.iter().map(|f| (f, "changed")));
+        for (f, state) in named.filter(|(f, _)| !known.contains(f.path.as_str())) {
+            apart.push(JobFile {
+                path: f.path.clone(),
+                state: state.to_owned(),
+                note: f.reason.clone(),
+                ..Default::default()
+            });
+        }
+    }
     let all = records.iter().map(|rec| {
         let (state, note) = match notes.get(rec.entry.rel_path.as_str()) {
             Some(&(s, n)) => (s, n),
@@ -3230,7 +3250,9 @@ fn job_files(
     });
     let problem =
         |f: &JobFile| matches!(f.state.as_str(), "failed" | "changed" | "conflict" | "kept");
-    let matching: Vec<JobFile> = all.filter(|f| !r.problems_only || problem(f)).collect();
+    let matching: Vec<JobFile> = (apart.into_iter().chain(all))
+        .filter(|f| !r.problems_only || problem(f))
+        .collect();
     let limit = if r.limit == 0 { 500 } else { r.limit.min(5000) } as usize;
     let total = u32::try_from(matching.len()).unwrap_or(u32::MAX);
     let files = matching
@@ -4756,6 +4778,32 @@ mod tests {
             amounts: [(6, amount(7, None)), (4, amount(9, Some(5)))].into(),
             ..Default::default()
         };
+        // What failed and is no file of the journal is listed too.
+        let bad = |path: &str| FailedFile {
+            path: path.into(),
+            reason: "no".into(),
+        };
+        let status = JobStatus {
+            failed: vec![bad("f1"), bad("folder")],
+            ..Default::default()
+        };
+        let only = gannet_api::v1::JobFilesRequest {
+            problems_only: true,
+            ..Default::default()
+        };
+        for (journal, files) in [
+            (path.clone(), ["folder failed no", "f1 failed no"]),
+            (
+                path.with_extension("gone"),
+                ["f1 failed no", "folder failed no"],
+            ),
+        ] {
+            let page = job_files(&journal, &status, None, &only).unwrap();
+            assert_eq!(page.total, 2);
+            let listed = page.files.iter();
+            let listed = listed.map(|f| format!("{} {} {}", f.path, f.state, f.note));
+            assert_eq!(listed.collect::<Vec<_>>(), files);
+        }
         let r = gannet_api::v1::JobFilesRequest::default();
         let files = job_files(&path, &JobStatus::default(), Some(&far), &r).unwrap();
         let first: Vec<_> = files.files[..4]

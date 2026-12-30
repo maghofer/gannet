@@ -104,6 +104,8 @@ struct FileList {
     /// Where the list is scrolled to.
     scroll: gpui_kit::ScrollHandle,
     problems_only: bool,
+    /// Copy list was pressed and the files are on their way.
+    copying_list: bool,
     loading: bool,
     /// "Show more" was pressed and its files are on their way.
     loading_more: bool,
@@ -450,58 +452,105 @@ impl JobDetail {
         self.files.scroll.set_offset(gpui_kit::Point::default());
     }
 
-    /// Files to look into: a few by name, more of them as one line for each
-    /// reason. Copy list has them all, and so has the Files tab, if they need
-    /// a look (`in_files`).
+    /// How many files have a problem, and why. The Files tab names them:
+    /// the button leads to those that need a look.
     fn render_problems(
         &self,
         id: &'static str,
         title: &str,
         files: &[gannet_api::v1::FailedFile],
-        in_files: bool,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        if files.is_empty() {
-            return None;
-        }
-        let (lines, each) = crate::model::problem_lines(files);
-        let title = format!("{title} ({})", crate::model::thousands(files.len() as u64));
-        // To look into them with other tools.
-        let list = crate::model::list_text(files);
-        let copy = Button::new(SharedString::from(format!("{id}-copy")))
+        let show = Button::new(SharedString::from(format!("{id}-in-files")))
             .small()
-            .icon(IconName::Copy)
-            .label("Copy list")
-            .tooltip("Copy the paths, each with the reason")
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(list.clone()));
+            .label("Show in Files")
+            .tooltip("The files that need a look, each with the reason")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.filter_files(true);
+                this.set_tab(PanelTab::Files, cx);
+            }));
+        let lines = crate::model::reason_lines(files);
+        problem_section(id, title, files.len(), show, lines, cx)
+    }
+
+    /// The files that failed at first. They need no look, so they are listed
+    /// nowhere else: a few by name, more of them by reason, and Copy list has
+    /// them all.
+    fn render_second_try(&self, job: &JobStatus, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let files: Vec<_> = (job.second_try.iter())
+            .map(|f| gannet_api::v1::FailedFile {
+                path: f.path.clone(),
+                reason: format!("at first: {}", f.reason),
+            })
+            .collect();
+        let lines = if files.len() <= SECOND_TRY_NAMED {
+            let named = files.iter().map(|f| (f.path.clone(), f.reason.clone()));
+            named.collect()
+        } else {
+            crate::model::reason_lines(&files)
+        };
+        let n = files.len();
+        let copy = copy_list_button("second-try-copy").on_click(move |_, _, cx| {
+            let files = files.iter().map(|f| (f.path.as_str(), f.reason.as_str()));
+            let list = crate::model::list_text(files);
+            cx.write_to_clipboard(ClipboardItem::new_string(list));
+        });
+        problem_section("second-try", crate::model::SECOND_TRY, n, copy, lines, cx)
+    }
+
+    /// Put every file that needs a look on the clipboard, with the reasons,
+    /// however many of them the Files tab shows so far.
+    fn copy_problems(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(id) = self.id else { return };
+        let compared = self.job.as_ref().is_some_and(crate::model::is_comparison);
+        let link = self.link.clone();
+        self.files.copying_list = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut files = Vec::new();
+            let result = loop {
+                let page = link.files(gannet_api::v1::JobFilesRequest {
+                    job: id,
+                    offset: u32::try_from(files.len()).unwrap_or(u32::MAX),
+                    limit: FILES_MAX,
+                    problems_only: true,
+                });
+                let page = page
+                    .await
+                    .unwrap_or_else(|_| Err("the connection to the agent has ended".into()));
+                match page {
+                    Ok(page) => {
+                        let last = page.files.is_empty();
+                        files.extend(page.files);
+                        if last || files.len() >= page.total as usize {
+                            break Ok(());
+                        }
+                    }
+                    Err(e) => break Err(e),
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.files.copying_list = false;
+                match result {
+                    Ok(()) => {
+                        let list = crate::model::list_text(files.iter().map(|f| {
+                            let why = match f.note.as_str() {
+                                "" => state_label(&f.state, compared),
+                                note => note,
+                            };
+                            (f.path.as_str(), why)
+                        }));
+                        cx.write_to_clipboard(ClipboardItem::new_string(list));
+                    }
+                    Err(e) if this.id == Some(id) => {
+                        this.files.error = Some(format!("Couldn't copy the list: {e}"));
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
             });
-        Some(
-            v_flex()
-                .id(id)
-                .gap_1()
-                .child(
-                    h_flex()
-                        .pb_1()
-                        .gap_2()
-                        .child(title)
-                        .when(in_files && !each, |this| {
-                            this.child(
-                                Button::new(SharedString::from(format!("{id}-in-files")))
-                                    .small()
-                                    .label("Show in Files")
-                                    .tooltip("Every file that needs a look, with the reason")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.filter_files(true);
-                                        this.set_tab(PanelTab::Files, cx);
-                                    })),
-                            )
-                        })
-                        .child(copy),
-                )
-                .children(lines.into_iter().map(|(path, why)| note_row(path, why, cx)))
-                .into_any_element(),
-        )
+        })
+        .detach();
     }
 
     fn render_files(
@@ -701,8 +750,20 @@ impl JobDetail {
         } else {
             crate::model::files_text(u64::from(list.total))
         };
+        let (look, failed) = self
+            .job
+            .as_ref()
+            .map_or((0, false), crate::model::needs_a_look);
+        let sem = crate::palette::semantic(cx);
         h_flex()
             .gap_1()
+            .when(list.problems_only && look > 0, |this| {
+                this.child(
+                    copy_list_button("files-copy")
+                        .disabled(list.copying_list)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_problems(cx))),
+                )
+            })
             .child(
                 div()
                     .id("files-count")
@@ -712,7 +773,17 @@ impl JobDetail {
                     .child(count),
             )
             .child(choice("files-all", "All files", false))
-            .child(choice("files-problems", "Needs a look", true))
+            .child(
+                choice("files-problems", "Needs a look", true).when(look > 0, |this| {
+                    let color = if failed { sem.failed } else { sem.attention };
+                    this.child(
+                        crate::ui::badge(crate::model::thousands(look), color, cx)
+                            .id("files-problems-count")
+                            .test_support()
+                            .aria_label(crate::model::thousands(look)),
+                    )
+                }),
+            )
     }
 
     /// The Files tab: every file with its size and where it stands, or
@@ -816,6 +887,33 @@ const CONFLICT_SIDE: gpui_kit::Pixels = px(180.);
 /// How the two sides differ.
 const CONFLICT_TAG: gpui_kit::Pixels = px(130.);
 
+/// What the Files tab calls a file's `state`; `compared`: in a comparison of
+/// two folders.
+fn state_label(state: &str, compared: bool) -> &'static str {
+    match state {
+        "done" => "Copied",
+        "verified" => "Verified",
+        "copying" => "Copying",
+        "pending" => "Waiting",
+        "failed" => "Failed",
+        "changed" => "Changed",
+        "conflict" => "Differs",
+        "kept" => "Kept",
+        // Of a check, first of one without a list.
+        "ok" if compared => "The same",
+        "different" if compared => "Different",
+        "unlisted" if compared => "Only in the copy",
+        "ok" => "OK",
+        "checking" => "Reading",
+        "different" => "Changed",
+        "missing" => "Missing",
+        "unreadable" => "Unreadable",
+        "unchecked" => "Not checked",
+        "unlisted" => "Not in the list",
+        _ => "",
+    }
+}
+
 /// One file of the Files tab: its path, size, state and checksum (and why,
 /// when it needs a look).
 fn file_row(
@@ -831,27 +929,13 @@ fn file_row(
     let copied = matches!(f.state.as_str(), "done" | "ok");
     let copying = matches!(f.state.as_str(), "copying" | "checking");
     let dim = theme.muted_foreground;
-    let (label, color) = match f.state.as_str() {
-        "done" => ("Copied", sem.done),
-        "verified" => ("Verified", dim),
-        "copying" => ("Copying", theme.link),
-        "pending" => ("Waiting", dim),
-        "failed" => ("Failed", sem.failed),
-        "changed" => ("Changed", sem.attention),
-        "conflict" => ("Differs", sem.attention),
-        "kept" => ("Kept", dim),
-        // Of a check, first of one without a list.
-        "ok" if compared => ("The same", sem.done),
-        "different" if compared => ("Different", sem.failed),
-        "unlisted" if compared => ("Only in the copy", dim),
-        "ok" => ("OK", sem.done),
-        "checking" => ("Reading", theme.link),
-        "different" => ("Changed", sem.failed),
-        "missing" => ("Missing", sem.failed),
-        "unreadable" => ("Unreadable", sem.failed),
-        "unchecked" => ("Not checked", sem.attention),
-        "unlisted" => ("Not in the list", dim),
-        _ => ("", dim),
+    let label = state_label(&f.state, compared);
+    let color = match f.state.as_str() {
+        "done" | "ok" => sem.done,
+        "copying" | "checking" => theme.link,
+        "failed" | "different" | "missing" | "unreadable" => sem.failed,
+        "changed" | "conflict" | "unchecked" => sem.attention,
+        _ => dim,
     };
     let bad = matches!(
         f.state.as_str(),
@@ -1034,6 +1118,39 @@ fn tab_body(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
         .gap_3()
 }
 
+/// Most files that were copied on the second try that Details names.
+const SECOND_TRY_NAMED: usize = 8;
+
+/// "Failed (3)" with `button` beside it and `lines` below; nothing for no
+/// files.
+fn problem_section(
+    id: &'static str,
+    title: &str,
+    files: usize,
+    button: Button,
+    lines: crate::model::Notes,
+    cx: &Context<'_, JobDetail>,
+) -> Option<AnyElement> {
+    let title = format!("{title} ({})", crate::model::thousands(files as u64));
+    (files > 0).then(|| {
+        v_flex()
+            .id(id)
+            .gap_1()
+            .child(h_flex().pb_1().gap_2().child(title).child(button))
+            .children(lines.into_iter().map(|(what, why)| note_row(what, why, cx)))
+            .into_any_element()
+    })
+}
+
+/// Takes a list of files to other tools.
+fn copy_list_button(id: &'static str) -> Button {
+    Button::new(id)
+        .small()
+        .icon(IconName::Copy)
+        .label("Copy list")
+        .tooltip("Copy the paths, each with the reason")
+}
+
 /// A file and what there is to say about it.
 fn note_row(path: String, why: String, cx: &Context<'_, JobDetail>) -> impl IntoElement {
     h_flex()
@@ -1139,12 +1256,6 @@ impl Render for JobDetail {
                 .map(|f| (f.path.clone(), f.reason.clone()))
                 .collect()
         };
-        let second_try: Vec<_> = (job.second_try.iter())
-            .map(|f| gannet_api::v1::FailedFile {
-                path: f.path.clone(),
-                reason: format!("at first: {}", f.reason),
-            })
-            .collect();
         let renamed: Vec<_> = job
             .renamed
             .iter()
@@ -1175,21 +1286,9 @@ impl Render for JobDetail {
             })
             // What needs a decision or a look, first.
             .children(self.render_conflicts(&job, cx))
-            .children(self.render_problems("failed", "Failed", failed, true, cx))
-            .children(self.render_problems(
-                "flagged",
-                "Changed during the copy",
-                &job.flagged,
-                true,
-                cx,
-            ))
-            .children(self.render_problems(
-                "second-try",
-                crate::model::SECOND_TRY,
-                &second_try,
-                false,
-                cx,
-            ))
+            .children(self.render_problems("failed", "Failed", failed, cx))
+            .children(self.render_problems("flagged", "Changed during the copy", &job.flagged, cx))
+            .children(self.render_second_try(&job, cx))
             .children(self.render_first_files(
                 "left-out",
                 crate::model::LEFT_OUT,
