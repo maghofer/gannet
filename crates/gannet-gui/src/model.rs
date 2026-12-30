@@ -683,7 +683,7 @@ impl JobRow {
                     .failed
                     .first()
                     .or(job.flagged.first())
-                    .map(|f| format!(" · {}", one_line(&f.reason)))
+                    .map(|f| format!(" · {}", one_line(&reason_alone(f))))
                     .unwrap_or_default();
                 format!(
                     "{} of {} failed{why}",
@@ -1440,11 +1440,31 @@ const SOURCES_NAMED: usize = 8;
 /// Most reasons that Details lists for files with a problem.
 const REASONS_LISTED: usize = 8;
 
+/// Why `f` failed, without its name. What the sending PC says about a file
+/// starts with the file's path, so no two files would have the same reason:
+/// "sender error: reel/f1.dpx: in use" becomes "sender error: in use".
+fn reason_alone(f: &FailedFile) -> String {
+    let name = last_part(&f.path);
+    let named = (f.reason.match_indices(&name)).find_map(|(at, _)| {
+        let (before, after) = (&f.reason[..at], &f.reason[at + name.len()..]);
+        // The path may be absolute; it begins after the last ": ".
+        let start = before.rfind(": ").map_or(0, |i| i + 2);
+        let whole = start == at || before.ends_with(['/', '\\']);
+        let rest = match after.strip_prefix(": ") {
+            Some(why) => why.to_owned(),
+            None if after.starts_with(" is ") => format!("the file{after}"),
+            None => return None,
+        };
+        (whole && !name.is_empty()).then(|| format!("{}{rest}", &before[..start]))
+    });
+    named.unwrap_or_else(|| f.reason.clone())
+}
+
 /// How many of `files` have which reason, the most frequent first.
 pub fn reason_lines(files: &[FailedFile]) -> Notes {
-    let mut counts: HashMap<&str, (usize, u64)> = HashMap::new();
+    let mut counts: HashMap<String, (usize, u64)> = HashMap::new();
     for (i, f) in files.iter().enumerate() {
-        counts.entry(&f.reason).or_insert((i, 0)).1 += 1;
+        counts.entry(reason_alone(f)).or_insert((i, 0)).1 += 1;
     }
     let mut counts: Vec<_> = counts.into_iter().collect();
     // Equally frequent ones in the files' order.
@@ -1453,7 +1473,7 @@ pub fn reason_lines(files: &[FailedFile]) -> Notes {
         .map(|(_, (_, n))| n)
         .sum();
     let mut lines: Notes = (counts.iter().take(REASONS_LISTED))
-        .map(|(reason, (_, n))| (files_text(*n), (*reason).to_owned()))
+        .map(|(reason, (_, n))| (files_text(*n), reason.clone()))
         .collect();
     if rest > 0 {
         lines.push((files_text(rest), "other reasons".to_owned()));
@@ -2586,6 +2606,44 @@ mod tests {
             (&*lines[0], &*lines[8]),
             ("1 file: error 0", "92 files: other reasons")
         );
+    }
+
+    #[test]
+    fn a_reason_that_names_its_file_is_counted_with_the_others() {
+        let why = |path: &str, reason: &str| {
+            reason_alone(&FailedFile {
+                path: path.into(),
+                reason: reason.into(),
+            })
+        };
+        let files: Vec<_> = (0..30)
+            .map(|n| FailedFile {
+                path: format!("reel/f{n:03}.bin"),
+                reason: format!("sender error: reel/f{n:03}.bin: in use (os error 32)"),
+            })
+            .collect();
+        let want = [(
+            "30 files".to_owned(),
+            "sender error: in use (os error 32)".to_owned(),
+        )];
+        assert_eq!(reason_lines(&files), want);
+        // An absolute path, as Windows writes it, also after "at first".
+        assert_eq!(
+            why(
+                "reel/f1.bin",
+                r"at first: sender error: C:\src\reel\f1.bin: gone"
+            ),
+            "at first: sender error: gone"
+        );
+        assert_eq!(why("f1.bin", "f1.bin: gone"), "gone");
+        assert_eq!(
+            why("f1.bin", "sender error: f1.bin is no longer a regular file"),
+            "sender error: the file is no longer a regular file"
+        );
+        // Left as they are: no name in it, or only a word that looks like it.
+        assert_eq!(why("mismatch", "hash mismatch"), "hash mismatch");
+        assert_eq!(why("disk", "sync disk: full"), "sync disk: full");
+        assert_eq!(why("", "read error"), "read error");
     }
 
     #[test]

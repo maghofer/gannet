@@ -73,7 +73,7 @@ You can also paste a path into the window with Ctrl+V.
 | **Compare by contents** | Finds out whether files are the same by reading both, not by size and time. Takes longer. | Off |
 | **Save checksums** | Saves a [checksum list](checksums.md) beside the files. | Off |
 | **Keep created time** | Copies creation times too, on Windows targets. Modification times are always copied. | On |
-| **Keep attributes** | Copies read-only, hidden and other attributes, or permissions between Linux and macOS PCs. | On |
+| **Keep attributes** | Copies read-only, hidden and other attributes, or permissions between Linux and macOS PCs. Only for files: a hidden folder arrives visible. | On |
 | **Auto-resume** | Continues the copy by itself after a restart or a lost connection. | On |
 
 Some file systems and network shares can't store creation times or attributes. The files
