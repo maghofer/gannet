@@ -24,8 +24,8 @@ use gannet_api::v1::{
     SubmitJobRequest, UpdateSettingsResponse, Visibility,
 };
 use gannet_api::v1::{
-    CheckFilesRequest, CheckPlan, ChecksumsPlan, PlanCheckRequest, PlanChecksumsRequest,
-    SaveChecksumsRequest, SaveChecksumsUpdate,
+    CheckFilesRequest, CheckPlan, ChecksumsPlan, CompareFoldersRequest, PlanCheckRequest,
+    PlanChecksumsRequest, SaveChecksumsRequest, SaveChecksumsUpdate,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::StreamExt;
@@ -75,6 +75,8 @@ pub enum Command {
     StopOutbound(u64),
     /// Pause a running or queued job.
     Pause(u64),
+    /// Let queued jobs start before the others that wait.
+    StartNext(Vec<u64>),
     /// Run an ended job again; the new job's ID goes back on the channel.
     Resume(u64, oneshot::Sender<SubmitResult>),
     /// Run ended targets of one copy again, together.
@@ -102,6 +104,8 @@ pub enum Command {
     PlanCheck(PlanCheckRequest, oneshot::Sender<Result<CheckPlan, String>>),
     /// Start a check.
     CheckFiles(CheckFilesRequest, oneshot::Sender<SubmitResult>),
+    /// Start comparing two folders.
+    CompareFolders(CompareFoldersRequest, oneshot::Sender<SubmitResult>),
     PlanChecksums(
         PlanChecksumsRequest,
         oneshot::Sender<Result<ChecksumsPlan, String>>,
@@ -247,6 +251,12 @@ impl AgentLink {
     /// the snapshot.
     pub fn pause(&self, id: u64) {
         let _ = self.commands.send(Command::Pause(id));
+    }
+
+    /// Ask the agent to let the queued jobs `ids`, those of one copy, start
+    /// before the others that wait; the result shows in the snapshot.
+    pub fn start_next(&self, ids: Vec<u64>) {
+        let _ = self.commands.send(Command::StartNext(ids));
     }
 
     /// Ask the agent to run ended job `id` again. The channel gets the new
@@ -513,6 +523,21 @@ impl AgentLink {
         let (tx, rx) = oneshot::channel();
         if let Err(mpsc::error::SendError(Command::CheckFiles(_, tx))) =
             self.commands.send(Command::CheckFiles(request, tx))
+        {
+            let _ = tx.send(Err(LINK_ENDED.into()));
+        }
+        rx
+    }
+
+    /// Start comparing a folder with a copy of it. The channel gets the new
+    /// job's ID or an error.
+    pub fn compare_folders(
+        &self,
+        request: CompareFoldersRequest,
+    ) -> oneshot::Receiver<SubmitResult> {
+        let (tx, rx) = oneshot::channel();
+        if let Err(mpsc::error::SendError(Command::CompareFolders(_, tx))) =
+            self.commands.send(Command::CompareFolders(request, tx))
         {
             let _ = tx.send(Err(LINK_ENDED.into()));
         }
@@ -795,6 +820,16 @@ async fn serve(
                     drop(s);
                     tick.reset_immediately();
                 }
+                Command::StartNext(ids) => {
+                    let mut c = client.clone();
+                    let result = c.start_next(JobRefs { ids }).await;
+                    let mut s = lock(snapshot);
+                    s.error = (result.err())
+                        .map(|e| format!("Couldn't start it next: {}", e.message()));
+                    s.revision += 1;
+                    drop(s);
+                    tick.reset_immediately();
+                }
                 Command::Resolve(request, reply) => {
                     let mut c = client.clone();
                     let answer =
@@ -1058,6 +1093,14 @@ async fn serve(
                         let _ = reply.send(check_answer(answer).map(|job| job.id));
                     });
                 }
+                Command::CompareFolders(request, reply) => {
+                    let mut c = client.clone();
+                    tokio::spawn(async move {
+                        let answer =
+                            tokio::time::timeout(SUBMIT_TIMEOUT, c.compare_folders(request)).await;
+                        let _ = reply.send(check_answer(answer).map(|job| job.id));
+                    });
+                }
                 Command::PlanChecksums(request, reply) => {
                     let mut c = client.clone();
                     tokio::spawn(async move {
@@ -1164,6 +1207,7 @@ fn drain(
                 let _ = reply.send(Err(why.to_owned()));
             }
             Command::CheckFiles(_, reply)
+            | Command::CompareFolders(_, reply)
             | Command::Submit(_, reply)
             | Command::Resolve(_, reply)
             | Command::ResumeTogether(_, reply)
@@ -1176,6 +1220,11 @@ fn drain(
             Command::Pause(id) => {
                 let mut s = lock(snapshot);
                 s.error = Some(format!("Couldn't pause job {id}: {why}"));
+                s.revision += 1;
+            }
+            Command::StartNext(_) => {
+                let mut s = lock(snapshot);
+                s.error = Some(format!("Couldn't start it next: {why}"));
                 s.revision += 1;
             }
             Command::Files(_, reply) => {

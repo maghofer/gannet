@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use super::keep::{FileWork, Kept, Returning, Written};
+use super::keep::{FileWork, Kept, Returning, Work, Written};
 use super::net::{Progress, lock};
 use super::sink::{PartialSink, PartialWriter};
 use crate::hash::{Digest, Hasher};
@@ -73,6 +73,12 @@ pub(super) struct Shared<'a> {
     /// (see [`judge_pace`]).
     waited: AtomicU64,
     score: AtomicU64,
+    /// Files being fetched, or to be, that the keeper has not settled yet
+    /// (in this round, see [`Shared::second_round`]).
+    unsettled: AtomicU64,
+    /// Files that failed once and wait for the end of the copy.
+    set_aside: Mutex<Vec<Work>>,
+    second_round: AtomicBool,
 }
 
 /// Mark the one target that the others wait for, if there is one. Called
@@ -112,7 +118,38 @@ impl<'a> Shared<'a> {
             lanes: Mutex::default(),
             waited: AtomicU64::new(0),
             score: AtomicU64::new(0),
+            unsettled: AtomicU64::new(0),
+            set_aside: Mutex::default(),
+            second_round: AtomicBool::new(false),
         }
+    }
+
+    /// `n` more files are to be fetched.
+    pub fn expect(&self, n: u64) {
+        self.unsettled.fetch_add(n, Ordering::AcqRel);
+    }
+
+    /// The keeper is through with `n` of them; `true` if none is left.
+    pub fn settle(&self, n: u64) -> bool {
+        self.unsettled.fetch_sub(n, Ordering::AcqRel) == n
+    }
+
+    pub fn all_settled(&self) -> bool {
+        self.unsettled.load(Ordering::Acquire) == 0
+    }
+
+    /// `work` failed: it is tried once more at the end. To be called before
+    /// it is settled.
+    pub fn set_aside(&self, work: Work) {
+        lock(&self.set_aside).push(work);
+    }
+
+    /// All files had their first try: returns those to try once more.
+    pub fn second_round(&self) -> Vec<Work> {
+        let again = std::mem::take(&mut *lock(&self.set_aside));
+        self.second_round.store(true, Ordering::Relaxed);
+        self.expect(again.len() as u64);
+        again
     }
 
     /// Still part of the job: it neither left nor was cancelled.
@@ -204,7 +241,9 @@ impl<'a> Shared<'a> {
             ))
         } else if destfs::is_gone(e) || self.sink.reachable().is_err() {
             Error::TargetLost(format!("{what}: {e}"))
-        } else if row >= MOST_FAILURES {
+        } else if row >= MOST_FAILURES && !self.second_round.load(Ordering::Relaxed) {
+            // (Those tried once more failed here and there before, and only
+            // now come in a row.)
             Error::Io(io::Error::other(format!(
                 "{row} files in a row could not be written, the last one: {what}: {e}"
             )))
@@ -310,6 +349,13 @@ pub(super) enum WriteCmd {
     GiveBack(Option<Arc<Returning>>),
 }
 
+/// A file on its way to a target, for the first or the second time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Try {
+    pub file: FileId,
+    pub second: bool,
+}
+
 /// The queue between a stream and its writer for one target.
 #[derive(Default)]
 pub(super) struct Lane {
@@ -322,14 +368,14 @@ struct LaneState {
     queue: VecDeque<WriteCmd>,
     /// Nothing more comes; the writer ends once the queue is empty.
     closed: bool,
-    /// Writing this file failed: the target wants no more of it.
-    failed: Option<FileId>,
+    /// This try to write a file failed: the target wants no more of it.
+    failed: Option<Try>,
 }
 
 impl Lane {
-    /// Queue `cmd` for `file`, waiting for room. `false` if the target
+    /// Queue `cmd` for a file, waiting for room. `false` if the target
     /// wants no more of that file, or left.
-    pub fn push(&self, target: &Shared<'_>, file: FileId, cmd: WriteCmd) -> bool {
+    pub fn push(&self, target: &Shared<'_>, file: Try, cmd: WriteCmd) -> bool {
         let mut s = lock(&self.state);
         loop {
             if s.closed || s.failed == Some(file) || !target.live() {
@@ -382,7 +428,7 @@ impl Lane {
         drop(queue);
     }
 
-    fn failed(&self, file: FileId) {
+    fn failed(&self, file: Try) {
         lock(&self.state).failed = Some(file);
         self.changed.notify_all();
     }
@@ -522,7 +568,10 @@ pub(super) fn write_loop(target: &Shared<'_>, lane: &Lane, keep: &mpsc::Sender<K
         let _ = keep.send(k);
     };
     let fail = |file: FileWork, written: u64, (what, e): Trouble| {
-        lane.failed(file.entry.id);
+        lane.failed(Try {
+            file: file.entry.id,
+            second: file.second,
+        });
         tell(if !target.live() || target.cannot_go_on(what, &e) {
             // Not this file's fault: it stays to be copied.
             Kept::Back {
@@ -533,6 +582,7 @@ pub(super) fn write_loop(target: &Shared<'_>, lane: &Lane, keep: &mpsc::Sender<K
         } else {
             Kept::Refused {
                 file,
+                written,
                 reason: format!("{what}: {e}"),
                 flag: false,
             }
@@ -612,9 +662,15 @@ pub(super) fn write_loop(target: &Shared<'_>, lane: &Lane, keep: &mpsc::Sender<K
                 }
             }
             WriteCmd::Refuse(reason, flag) => {
-                if let Some(OpenFile { file, writer, .. }) = cur.take() {
-                    drop(writer);
-                    tell(Kept::Refused { file, reason, flag });
+                if let Some(open) = cur.take() {
+                    let (file, written) = (open.file, open.written);
+                    drop(open.writer);
+                    tell(Kept::Refused {
+                        file,
+                        written,
+                        reason,
+                        flag,
+                    });
                 }
             }
             WriteCmd::Relist(entry) => {

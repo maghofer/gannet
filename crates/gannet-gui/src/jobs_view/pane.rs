@@ -85,7 +85,10 @@ impl JobsView {
                 .pt_1p5()
                 .gap_1()
                 .map(|this| {
-                    if card.is_check() {
+                    if card.is_comparison() {
+                        this.child(place_wide("Original", from, cx))
+                            .child(place_wide("Copy", to, cx))
+                    } else if card.is_check() {
                         this.child(place("List", from, cx))
                             .child(place("Files in", to, cx))
                     } else {
@@ -265,6 +268,13 @@ impl JobsView {
                         .on_click(move |_, _, _| link.pause(id)),
                 )
             })
+            .when(can_start_next(card), |this| {
+                this.child(
+                    small_button(format!("start-next-{id}"), "Start next")
+                        .tooltip("Before the others that wait; what runs goes on")
+                        .on_click(cx.listener(move |this, _, _, _| this.start_next(id))),
+                )
+            })
             .when(change_target, |this| {
                 this.child(
                     small_button(format!("change-target-{id}"), "Change target…").on_click(
@@ -274,7 +284,7 @@ impl JobsView {
             })
             .when(can_check_again(card), |this| {
                 this.child(
-                    small_button(format!("check-again-{id}"), "Check again…").on_click(
+                    small_button(format!("check-again-{id}"), again_word(card)).on_click(
                         cx.listener(move |this, _, window, cx| this.check_again(id, window, cx)),
                     ),
                 )
@@ -536,13 +546,27 @@ fn facts_pane(
 
 /// "From  …" and "To  …", one under the other.
 pub(super) fn place(label: &'static str, what: impl IntoElement, cx: &App) -> impl IntoElement {
+    place_after(label, px(52.), what, cx)
+}
+
+/// The same beside a longer word.
+fn place_wide(label: &'static str, what: impl IntoElement, cx: &App) -> impl IntoElement {
+    place_after(label, px(64.), what, cx)
+}
+
+fn place_after(
+    label: &'static str,
+    width: gpui_kit::Pixels,
+    what: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
     h_flex()
         .min_w_0()
         .h(px(22.))
         .child(
             div()
                 .flex_none()
-                .w(px(52.))
+                .w(width)
                 .text_color(cx.theme().muted_foreground)
                 .child(label),
         )
@@ -646,23 +670,32 @@ pub fn row_menu(menu: PopupMenu, card: &Card, view: WeakEntity<JobsView>) -> Pop
     }
     let dest = row.dest.clone();
     if card.is_check() {
+        let again = again_word(card);
         return menu
             .item(
-                PopupMenuItem::new("Open folder")
-                    .on_click(move |_, _, cx| cx.open_with_system(std::path::Path::new(&dest))),
+                PopupMenuItem::new(match card.is_comparison() {
+                    true => "Open the copy",
+                    false => "Open folder",
+                })
+                .on_click(move |_, _, cx| cx.open_with_system(std::path::Path::new(&dest))),
             )
             .map(|menu| {
                 if row.running {
-                    menu.separator().item(
+                    menu.when(can_start_next(card), |menu| {
+                        menu.item(
+                            PopupMenuItem::new("Start next")
+                                .on_click(on_view(|v, id, _, _| v.start_next(id))),
+                        )
+                    })
+                    .separator()
+                    .item(
                         PopupMenuItem::new("Cancel")
                             .danger()
                             .disabled(row.cancelling)
                             .on_click(on_view(JobsView::cancel_row)),
                     )
                 } else {
-                    menu.item(
-                        PopupMenuItem::new("Check again…").on_click(on_view(JobsView::check_again)),
-                    )
+                    menu.item(PopupMenuItem::new(again).on_click(on_view(JobsView::check_again)))
                 }
             })
             .when_some(delete, |menu, delete| menu.separator().item(delete));
@@ -695,6 +728,11 @@ pub fn row_menu(menu: PopupMenu, card: &Card, view: WeakEntity<JobsView>) -> Pop
     )
     .when(row.resumable, |menu| {
         menu.item(PopupMenuItem::new(resume_word(row.status)).on_click(on_view(JobsView::resume)))
+    })
+    .when(can_start_next(card), |menu| {
+        menu.item(
+            PopupMenuItem::new("Start next").on_click(on_view(|v, id, _, _| v.start_next(id))),
+        )
     })
     .when(row.running, |menu| {
         menu.separator()
@@ -733,28 +771,53 @@ pub fn can_save_checksums(card: &Card) -> bool {
         .is_some_and(|j| j.state == gannet_api::v1::JobState::Done as i32 && !card.is_check())
 }
 
+/// Whether `card` waits in the queue behind others.
+pub fn can_start_next(card: &Card) -> bool {
+    if !card.targets.is_empty() {
+        return card.targets.iter().any(can_start_next);
+    }
+    let place = card.job.as_ref().and_then(|j| j.queue_place.as_ref());
+    card.row.status == RowStatus::Queued && place.is_some_and(|p| p.ahead > 0)
+}
+
 /// Whether `card` is a check that has ended, however it did.
 pub fn can_check_again(card: &Card) -> bool {
     card.is_check() && !card.row.running
 }
 
-/// Ask before cancelling check `id` of the list `name`: what it found so far
-/// is lost.
-pub fn confirm_cancel_check(
-    link: AgentLink,
-    id: u64,
-    name: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
+/// The command that does check `card` once more.
+fn again_word(card: &Card) -> &'static str {
+    match card.is_comparison() {
+        true => "Compare again…",
+        false => "Check again…",
+    }
+}
+
+/// Ask before cancelling check `card`: what it found so far is lost.
+pub fn confirm_cancel_check(link: AgentLink, card: &Card, window: &mut Window, cx: &mut App) {
     use gpui_kit::component::WindowExt as _;
+    let (id, name) = (card.row.id, card.name());
+    let (title, again, cancel, keep) = match card.is_comparison() {
+        true => (
+            format!("Cancel comparing {name}?"),
+            "It gives no result then. Comparing again starts from the beginning.",
+            "Cancel comparison",
+            "Keep comparing",
+        ),
+        false => (
+            format!("Cancel the check of {name}?"),
+            "It gives no result then. Checking again starts from the beginning.",
+            "Cancel check",
+            "Keep checking",
+        ),
+    };
     window.open_alert_dialog(cx, move |alert, _, _| {
         let link = link.clone();
         alert
-            .title(format!("Cancel the check of {name}?"))
-            .description("It gives no result then. Checking again starts from the beginning.")
-            .ok_text("Cancel check")
-            .cancel_text("Keep checking")
+            .title(title.clone())
+            .description(again)
+            .ok_text(cancel)
+            .cancel_text(keep)
             .show_cancel(true)
             .on_ok(move |_, _, _| {
                 link.cancel(id);

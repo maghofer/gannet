@@ -398,16 +398,23 @@ impl Card {
         self.job.as_ref().is_some_and(crate::model::is_check)
     }
 
+    /// Whether it compares two folders.
+    pub fn is_comparison(&self) -> bool {
+        self.job.as_ref().is_some_and(crate::model::is_comparison)
+    }
+
     /// Its name in the table, which says that a check is one.
     pub fn title(&self) -> String {
-        if self.is_check() {
+        if self.is_comparison() {
+            format!("Compare: {}", self.name())
+        } else if self.is_check() {
             format!("Check: {}", self.name())
         } else {
             self.name()
         }
     }
 
-    /// Its name: the item copied, or the checksum list.
+    /// Its name: the item copied (or compared), or the checksum list.
     pub fn name(&self) -> String {
         match &self.job {
             // Something sent here: the row knows its name.

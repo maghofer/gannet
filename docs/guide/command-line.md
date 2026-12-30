@@ -47,6 +47,7 @@ A folder arrives under its own name. Running the same copy again resumes it.
 | `gannet jobs` | List the jobs |
 | `gannet watch ID` | Follow a job until it ends |
 | `gannet pause ID` | Pause a job |
+| `gannet start-next ID` | Let a job that waits [in the queue](transfers.md#the-queue) start before the others |
 | `gannet resume ID…` | Continue one or more jobs |
 | `gannet cancel ID` | Stop a job and delete its unfinished files |
 | `gannet resolve ID` | [Decide about existing files](#decide-about-existing-files) |
@@ -57,6 +58,7 @@ A folder arrives under its own name. Running the same copy again resumes it.
 | --- | --- |
 | `gannet checksums ID` | [Save a checksum list](checksums.md#save-a-list) of a finished job |
 | `gannet check LIST` | [Check files against a list](checksums.md#check-files-against-a-list) |
+| `gannet compare ORIGINAL COPY` | [Compare two folders](comparing.md) by their contents |
 
 | Other PCs | What it does |
 | --- | --- |
@@ -135,6 +137,7 @@ gannet resolve 12 --rename --path notes.txt    # the path as gannet listed it
 | --- | --- | --- | --- |
 | `copy` | Everything is copied and verified | Files failed, changed or wait for a decision | The copy failed, or was stopped before its end |
 | `check` | Every file in the list is OK | Some are not | The check did not get to its end |
+| `compare` | The copy has every file, with the same contents | It does not, or there are no files | The comparison did not get to its end |
 | `checksums` | Every file is in the list | Some were left out, each is named | |
 
 Things that [can't be copied](copying.md#what-is-not-copied), such as links, and missing

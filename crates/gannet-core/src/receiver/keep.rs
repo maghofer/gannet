@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use super::commit::{as_copied, recover_while};
 use super::net::{
-    ConflictDetail, Event, FinishedFile, OnFinished, Progress, ReceiveConfig, ReceiveReport,
-    SourceHashes, Stop, TargetOptions, lock,
+    ConflictDetail, Event, FinishedFile, OnFinished, OnSetAside, Progress, ReceiveConfig,
+    ReceiveReport, SourceHashes, Stop, TargetOptions, lock,
 };
 use super::write::Shared;
 use crate::conflict::{self, Compare, ConflictPolicy};
@@ -79,6 +79,8 @@ pub(super) struct Work {
     pub parts: Parts,
     /// It was not as listed, and is being fetched as it is now.
     pub again: bool,
+    /// It failed before, and gets its second try.
+    pub second: bool,
 }
 
 impl Work {
@@ -87,13 +89,25 @@ impl Work {
         let starts = self.parts.as_slice().iter().map(|p| p.resume_at);
         starts.min().unwrap_or(0)
     }
+
+    /// Fetch the same file for the targets of `other` too.
+    pub fn add(&mut self, other: &Self) {
+        let parts = [self.parts.as_slice(), other.parts.as_slice()].concat();
+        if let Some(parts) = Parts::new(parts) {
+            self.parts = parts;
+        }
+    }
 }
 
 /// A file on its way to one target; the entry has the ID in its journal.
 #[derive(Debug, Clone)]
 pub(super) struct FileWork {
     pub entry: ManifestEntry,
+    /// Its ID at the sender.
+    pub remote: FileId,
     pub resume_at: u64,
+    /// It failed before.
+    pub second: bool,
 }
 
 /// A finished `.partial` waiting to be committed. It is synced unless the
@@ -155,6 +169,8 @@ pub(super) enum Kept {
     /// copy (shown as flagged, not failed: the user decides what to do).
     Refused {
         file: FileWork,
+        /// As in [`Kept::Back`].
+        written: u64,
         reason: String,
         flag: bool,
     },
@@ -222,6 +238,7 @@ impl<J: Journal, F: DestFs> Keeper<'_, J, F> {
             report: ReceiveReport::default(),
             checkpoints: HashMap::new(),
             open: 0,
+            tried: HashMap::new(),
             ending: None,
         };
         if let Err(e) = run.keep(&rx) {
@@ -241,6 +258,9 @@ struct Run<'a, J, F> {
     checkpoints: HashMap<FileId, u64>,
     /// Files this run is to copy and has not settled yet.
     open: u64,
+    /// Those of them that failed once, and why. They are tried once more
+    /// after all others.
+    tried: HashMap<FileId, (String, String)>,
     ending: Option<Arc<Ending>>,
 }
 
@@ -285,13 +305,22 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
                     }
                     let plans = self.plan(&mut planner, &entries)?;
                     self.open += plans.len() as u64;
+                    self.keeper.target.expect(plans.len() as u64);
                     let _ = self.keeper.tx.send(Event::Planned {
                         target: self.keeper.index,
                         plans,
                     });
                 }
                 Kept::EmptyDirs(paths) => self.make_dirs(paths),
-                Kept::Refused { file, reason, flag } => self.refused(file, reason, flag)?,
+                Kept::Refused {
+                    file,
+                    written,
+                    reason,
+                    flag,
+                } => {
+                    self.refused(file, written, reason, flag)?;
+                    self.settled(1);
+                }
                 Kept::Relisted(entry) => {
                     self.checkpoints.remove(&entry.id);
                     self.keeper.journal.reset_entry(&entry)?;
@@ -314,7 +343,8 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
         let Self {
             keeper,
             mut report,
-            open,
+            mut open,
+            tried,
             ending,
             ..
         } = self;
@@ -338,6 +368,12 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
                  copied, resume to continue: {}",
                 stop.why
             )));
+        }
+        if open == tried.len() as u64 && !end.trouble.lost {
+            // Nobody was left to try them once more.
+            open = 0;
+            Progress::add(&keeper.target.progress.files_failed, tried.len() as u64);
+            report.failed.extend(tried.into_values());
         }
         if open > 0 {
             return Err(end.trouble.error(format!(
@@ -490,12 +526,71 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
         }
     }
 
-    fn refused(&mut self, file: FileWork, reason: String, flag: bool) -> Result<()> {
+    /// The keeper is through with `n` files for now: each is in place, failed
+    /// or set aside.
+    fn settled(&self, n: u64) {
+        if self.keeper.target.settle(n) {
+            // The coordinator may wait for that.
+            let _ = self.keeper.tx.send(Event::Settled);
+        }
+    }
+
+    /// Unless it is the second time that `file` failed, set it aside to be
+    /// tried once more at the end: by then a file that was locked may be free,
+    /// and what went wrong on the way may go right. `written` as in
+    /// [`Kept::Back`]. Its `.partial` is gone already. Returns `false` if it
+    /// had its second try.
+    fn set_aside(&mut self, file: &FileWork, written: u64, why: &str) -> Result<bool> {
         let id = file.entry.id;
-        let journal = &mut *self.keeper.journal;
-        self.open -= 1;
+        if file.second {
+            return Ok(false);
+        }
+        let Keeper {
+            index,
+            target,
+            journal,
+            options,
+            ..
+        } = &mut self.keeper;
+        // From the start, also after a crash.
+        journal.reset_entry(&file.entry)?;
+        let progress = &target.progress;
+        progress.set_aside(id);
+        // What was there or arrived of it no longer counts.
+        Progress::take(&progress.bytes_done, written);
+        Progress::take(&progress.bytes_skipped, file.resume_at);
+        let path = &file.entry.rel_path;
+        if let Some(OnSetAside(tell)) = &options.on_set_aside {
+            tell(path, why);
+        }
+        self.tried.insert(id, (path.clone(), why.to_owned()));
+        target.set_aside(Work {
+            entry: ManifestEntry {
+                id: file.remote,
+                ..file.entry.clone()
+            },
+            parts: Parts::One(Part {
+                target: *index,
+                local: id,
+                resume_at: 0,
+            }),
+            again: false,
+            second: true,
+        });
+        Ok(true)
+    }
+
+    fn refused(&mut self, file: FileWork, written: u64, reason: String, flag: bool) -> Result<()> {
+        let id = file.entry.id;
         self.checkpoints.remove(&id);
         self.keeper.fs.remove(&file.entry.partial_path())?;
+        // One that keeps changing is for the user to look at.
+        if !flag && self.set_aside(&file, written, &reason)? {
+            return Ok(());
+        }
+        self.tried.remove(&id);
+        self.open -= 1;
+        let journal = &mut *self.keeper.journal;
         journal.set_state(id, FileState::Sending, None)?;
         journal.set_state(id, FileState::Failed, None)?;
         let progress = &self.keeper.target.progress;
@@ -533,7 +628,8 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
     }
 
     /// Commit a group of finished files: those that verified are renamed
-    /// to their final names, the rest are dropped and listed as failed.
+    /// to their final names, the rest are dropped and tried once more later, or
+    /// listed as failed.
     ///
     /// The order is the one [`transfer_file`](super::transfer_file) keeps
     /// per file, done for the group at once: every state up to `Committing`
@@ -543,17 +639,11 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
     /// for all in one more transaction. A crash in between leaves files
     /// `Committing`, which recovery finishes.
     fn commit(&mut self, group: Vec<Written>) -> Result<()> {
-        let Keeper {
-            target,
-            journal,
-            fs,
-            options,
-            ..
-        } = &mut self.keeper;
-        let (report, progress) = (&mut self.report, &*target.progress);
+        let Keeper { fs, options, .. } = &mut self.keeper;
+        let report = &mut self.report;
         let settled = group.len() as u64;
         let mut changes = Vec::with_capacity(group.len() * 4);
-        let mut good = Vec::new();
+        let (mut good, mut bad) = (Vec::new(), Vec::new());
         for w in group {
             let Written {
                 file,
@@ -592,9 +682,6 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
                 good.push(file);
             } else {
                 fs.remove(&file.entry.partial_path())?;
-                changes.push((id, FileState::Sending, None));
-                changes.push((id, FileState::Written, Some(expected)));
-                changes.push((id, FileState::Failed, None));
                 let why = if let Err(why) = read_back {
                     why
                 } else if len == file.entry.size {
@@ -602,11 +689,18 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
                 } else {
                     format!("got {len} bytes, expected {}", file.entry.size)
                 };
-                Progress::add(&progress.files_failed, 1);
-                progress.ended(id);
-                report.failed.push((file.entry.rel_path, why));
+                bad.push((file, expected, len, why));
             }
         }
+        self.failed(bad)?;
+        let Keeper {
+            target,
+            journal,
+            fs,
+            options,
+            ..
+        } = &mut self.keeper;
+        let (report, progress) = (&mut self.report, &*target.progress);
         // A sink that leaves flushing to the group: the `.partial` files must
         // be durable before the journal says Written.
         if let Some(f) = good.last() {
@@ -643,6 +737,9 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
             .collect();
         journal.set_states(&done)?;
         for f in &good {
+            if let Some(first) = self.tried.remove(&f.entry.id) {
+                report.second_try.push(first);
+            }
             let took = progress.ended(f.entry.id);
             if let Some(OnFinished(tell)) = &options.on_finished {
                 tell(&FinishedFile {
@@ -657,7 +754,31 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
         progress
             .files_done
             .fetch_add(good.len() as u64, Ordering::Relaxed);
-        self.open -= settled;
+        self.open -= good.len() as u64;
+        self.settled(settled);
+        Ok(())
+    }
+
+    /// Files that arrived but are not what the sender has, with its hash,
+    /// their length and what is wrong.
+    fn failed(&mut self, files: Vec<(FileWork, Digest, u64, String)>) -> Result<()> {
+        for (file, expected, len, why) in files {
+            if self.set_aside(&file, len, &why)? {
+                continue;
+            }
+            let id = file.entry.id;
+            self.tried.remove(&id);
+            self.open -= 1;
+            self.keeper.journal.set_states(&[
+                (id, FileState::Sending, None),
+                (id, FileState::Written, Some(expected)),
+                (id, FileState::Failed, None),
+            ])?;
+            let progress = &self.keeper.target.progress;
+            Progress::add(&progress.files_failed, 1);
+            progress.ended(id);
+            self.report.failed.push((file.entry.rel_path, why));
+        }
         Ok(())
     }
 }

@@ -20,6 +20,7 @@ pub use commit::{
 pub use limit::Limit;
 pub use net::{
     Activity, Amount, ConflictDetail, FinishedFile, MetaOptions, OnConnected, OnEnded, OnFinished,
-    Progress, ReceiveConfig, ReceiveReport, Remote, Target, TargetOptions, receive, receive_all,
+    OnSetAside, Progress, ReceiveConfig, ReceiveReport, Remote, Target, TargetOptions, receive,
+    receive_all,
 };
 pub use sink::{DirectSink, PartialSink, PartialWriter};

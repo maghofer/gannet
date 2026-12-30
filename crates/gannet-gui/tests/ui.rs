@@ -47,6 +47,8 @@ struct FakeAgent {
     /// Jobs paused, and resumed.
     paused: Arc<Mutex<Vec<u64>>>,
     resumed: Arc<Mutex<Vec<u64>>>,
+    /// Queued jobs put first.
+    put_first: Arc<Mutex<Vec<u64>>>,
     /// Files and folders sent to other PCs.
     sends: Arc<Mutex<Vec<gannet_api::v1::SendDropRequest>>>,
     /// Outbound copies stopped.
@@ -64,6 +66,8 @@ struct FakeAgent {
     listed: Arc<Mutex<Vec<String>>>,
     /// Checks started; the last one is job 9, which has ended.
     checks: Arc<Mutex<Vec<gannet_api::v1::CheckFilesRequest>>>,
+    /// Comparisons started; the last one is job 10, which has ended.
+    compared: Arc<Mutex<Vec<gannet_api::v1::CompareFoldersRequest>>>,
     /// More jobs it has: the targets of a copy to several.
     more: Arc<Mutex<Vec<JobStatus>>>,
     /// Targets a move goes on without.
@@ -138,6 +142,28 @@ fn ended_check(r: &gannet_api::v1::CheckFilesRequest) -> JobStatus {
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+/// A comparison of `r` that found a file with other contents.
+fn ended_comparison(r: &gannet_api::v1::CompareFoldersRequest) -> JobStatus {
+    let of_list = ended_check(&gannet_api::v1::CheckFilesRequest {
+        manifest: String::new(),
+        folder: r.copy.clone(),
+    });
+    JobStatus {
+        id: 10,
+        source: r.original.clone(),
+        failed: of_list.failed[..1].to_vec(),
+        files_failed: 1,
+        check: Some(gannet_api::v1::CheckResult {
+            original: r.original.clone(),
+            ok: 1_199,
+            missing: 0,
+            unlisted: 1,
+            ..of_list.check.clone().unwrap()
+        }),
+        ..of_list
     }
 }
 
@@ -252,6 +278,10 @@ impl FakeAgent {
                 path: "r/c.dpx".into(),
                 reason: "read error".into(),
             }],
+            second_try: vec![FailedFile {
+                path: "r/d.dpx".into(),
+                reason: "hash\tmismatch".into(),
+            }],
             conflicts: vec!["r/a.dpx".into(), "r/b.dpx".into()],
             conflict_files: vec![gannet_api::v1::ConflictFile {
                 path: "r/a.dpx".into(),
@@ -307,6 +337,18 @@ impl Agent for FakeAgent {
     ) -> Result<Response<JobRef>, Status> {
         self.checks.lock().unwrap().push(r.into_inner());
         Ok(Response::new(JobRef { id: 9 }))
+    }
+
+    async fn compare_folders(
+        &self,
+        r: Request<gannet_api::v1::CompareFoldersRequest>,
+    ) -> Result<Response<JobRef>, Status> {
+        let r = r.into_inner();
+        if r.original == r.copy {
+            return Err(Status::invalid_argument("both are the same folder"));
+        }
+        self.compared.lock().unwrap().push(r);
+        Ok(Response::new(JobRef { id: 10 }))
     }
 
     async fn plan_checksums(
@@ -386,6 +428,7 @@ impl Agent for FakeAgent {
         let job = match r.into_inner().id {
             5 => self.done_job(),
             9 => ended_check(self.checks.lock().unwrap().last().unwrap()),
+            10 => ended_comparison(self.compared.lock().unwrap().last().unwrap()),
             id => {
                 let more = self.more.lock().unwrap();
                 let one = more.iter().find(|j| j.id == id).cloned();
@@ -408,6 +451,7 @@ impl Agent for FakeAgent {
                     jobs.extend(ended_jobs());
                 }
                 jobs.extend(self.checks.lock().unwrap().last().map(ended_check));
+                jobs.extend(self.compared.lock().unwrap().last().map(ended_comparison));
                 jobs.extend(self.more.lock().unwrap().iter().cloned());
                 jobs
             },
@@ -425,6 +469,14 @@ impl Agent for FakeAgent {
     ) -> Result<Response<gannet_api::v1::PauseJobResponse>, Status> {
         self.paused.lock().unwrap().push(r.into_inner().id);
         Ok(Response::new(gannet_api::v1::PauseJobResponse {}))
+    }
+
+    async fn start_next(
+        &self,
+        r: Request<JobRefs>,
+    ) -> Result<Response<gannet_api::v1::StartNextResponse>, Status> {
+        self.put_first.lock().unwrap().extend(r.into_inner().ids);
+        Ok(Response::new(gannet_api::v1::StartNextResponse {}))
     }
 
     async fn resume_job(&self, r: Request<JobRef>) -> Result<Response<JobRef>, Status> {
@@ -1159,6 +1211,51 @@ async fn a_copy_that_waits_is_stopped_or_cancelled(cx: &mut TestAppContext) {
     click_label(cx, handle, "Cancel transfer");
     wait_until(cx, "the cancel to reach the agent", |_| {
         *agent.cancelled.lock().unwrap() == [31]
+    });
+}
+
+/// Of the copies that wait, those behind others can be put first; one to
+/// several targets with all of them.
+#[gpui_kit::test]
+async fn a_queued_copy_is_started_next(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "start-next", RecentPeers::default()).await;
+    let queued = |id, place, ahead| {
+        let mut job = target_job(id, place, JobState::Queued);
+        job.queue_place = Some(gannet_api::v1::QueuePlace {
+            disk: r"E:\".into(),
+            ahead,
+        });
+        job
+    };
+    let mut first = queued(31, 0, 0);
+    first.request = None;
+    let mut second = queued(32, 0, 1);
+    second.request = None;
+    let several = [queued(33, 0, 2), queued(34, 1, 2)];
+    agent.more.lock().unwrap().extend([first, second]);
+    agent.more.lock().unwrap().extend(several);
+    pump(cx, &view, |v| v.has_jobs());
+    let open_row = |cx: &mut TestAppContext, id: u64, says: &str| {
+        let stats = format!("job-stats-{id}");
+        wait_until(cx, says, |cx| {
+            cx.update_window(handle, |_, window, cx| {
+                view.update(cx, |v, cx| v.open_detail(id, window, cx));
+            })
+            .unwrap();
+            shown(cx, handle, &stats) && label_of(cx, handle, &stats) == says
+        });
+    };
+    open_row(cx, 31, r"Next in line for E:\");
+    assert!(!shown(cx, handle, "start-next-31"));
+    open_row(cx, 32, r"2nd in line for E:\");
+    click(cx, handle, "start-next-32");
+    wait_until(cx, "it to reach the agent", |_| {
+        *agent.put_first.lock().unwrap() == [32]
+    });
+    open_row(cx, 33, r"3rd in line for E:\");
+    click(cx, handle, "start-next-33");
+    wait_until(cx, "the target to reach the agent", |_| {
+        agent.put_first.lock().unwrap().contains(&33)
     });
 }
 
@@ -2112,6 +2209,16 @@ async fn a_rows_detail_lists_problems_and_resolves_conflicts(cx: &mut TestAppCon
     );
     assert!(shown(cx, handle, "detail-pane"));
     assert!(shown(cx, handle, "job-row-5"), "the table stays in view");
+
+    // Each list of files to look into can be taken elsewhere.
+    for (button, list) in [
+        ("failed-copy", "r/c.dpx\tread error\n"),
+        ("second-try-copy", "r/d.dpx\tat first: hash mismatch\n"),
+    ] {
+        click(cx, handle, button);
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_deref(), Some(list));
+    }
 
     // Tick one conflict and rename it: the agent gets exactly that, and the
     // detail moves to the new job.
@@ -3128,7 +3235,7 @@ async fn files_are_checked_against_a_list(cx: &mut TestAppContext) {
         click(cx, handle, row);
         click(cx, handle, "picker-accept");
     };
-    click(cx, handle, "check-files");
+    choose_check(cx, handle, "With a checksum list…");
     pick(cx, "picker-row-2");
     wait_until(cx, "why it is no list", |cx| {
         shown(cx, handle, "check-error")
@@ -3160,13 +3267,7 @@ async fn files_are_checked_against_a_list(cx: &mut TestAppContext) {
         label_of(cx, handle, "job-stats-9"),
         "1 changed, 1 missing, 1,198 OK"
     );
-    for of_copies in [
-        "save-checksums-9",
-        "copy-again-9",
-        "resume-9",
-        "tab-setup",
-        "tab-options",
-    ] {
+    for of_copies in ["save-checksums-9", "copy-again-9", "resume-9"] {
         assert!(!shown(cx, handle, of_copies), "{of_copies}");
     }
     // Nor by another way.
@@ -3190,6 +3291,81 @@ async fn files_are_checked_against_a_list(cx: &mut TestAppContext) {
     click(cx, handle, "check-cancel");
     assert!(!shown(cx, handle, "check-folder"));
     assert_eq!(agent.checks.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Choose `item` in the menu of Check files.
+fn choose_check(cx: &mut TestAppContext, handle: AnyWindowHandle, item: &str) {
+    click(cx, handle, "check-files");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let at = window.find_by_label(item).bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    settle(cx);
+}
+
+/// Compare two folders…: both are chosen in the dialog, what the agent has
+/// against them is said there, and the row tells of folders, not of a list.
+#[gpui_kit::test]
+async fn two_folders_are_compared(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "compare", RecentPeers::load(None)).await;
+    pump(cx, &view, |v| v.has_jobs());
+    let dir = scans("compare");
+    let copy = dir.join("reel_1");
+    let pick = |cx: &mut TestAppContext, button: &str, folder: &std::path::Path, row: &str| {
+        click(cx, handle, button);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+            folder.display().to_string(),
+        ));
+        wait_until(cx, "the picker", |cx| shown(cx, handle, "picker-path"));
+        press(cx, handle, PASTE);
+        picker_at(cx, handle, folder, Some(row));
+        click(cx, handle, "picker-accept");
+        assert!(!shown(cx, handle, "picker-path"));
+    };
+    choose_check(cx, handle, "Compare two folders…");
+    // Nothing to do before both are chosen.
+    pick(cx, "compare-change-original", &dir, "reel_1");
+    click(cx, handle, "compare-start");
+    assert!(shown(cx, handle, "compare-start"));
+
+    pick(cx, "compare-change-copy", &dir, "reel_1");
+    click(cx, handle, "compare-start");
+    wait_until(cx, "why not", |cx| shown(cx, handle, "compare-error"));
+    assert!(agent.compared.lock().unwrap().is_empty());
+
+    pick(cx, "compare-change-copy", &copy, "sound");
+    assert!(!shown(cx, handle, "compare-error"));
+    let (dir_text, copy_text) = (dir.display().to_string(), copy.display().to_string());
+    assert_eq!(label_of(cx, handle, "compare-original"), dir_text);
+    assert_eq!(label_of(cx, handle, "compare-copy"), copy_text);
+    click(cx, handle, "compare-start");
+    wait_until(cx, "its row", |cx| shown(cx, handle, "job-row-10"));
+    wait_until(cx, "the pane", |cx| shown(cx, handle, "job-stats-10"));
+    assert!(!shown(cx, handle, "compare-start"));
+    {
+        let compared = agent.compared.lock().unwrap();
+        assert_eq!(compared.len(), 1);
+        assert_eq!(compared[0].original, dir_text);
+        assert_eq!(compared[0].copy, copy_text);
+    }
+    assert_eq!(
+        label_of(cx, handle, "job-stats-10"),
+        "1 different, 1,199 the same · 1 file is only in the copy"
+    );
+    for of_copies in ["save-checksums-10", "copy-again-10", "resume-10"] {
+        assert!(!shown(cx, handle, of_copies), "{of_copies}");
+    }
+
+    // Once more, the same two.
+    click(cx, handle, "check-again-10");
+    assert_eq!(label_of(cx, handle, "compare-original"), dir_text);
+    assert_eq!(label_of(cx, handle, "compare-copy"), copy_text);
+    click(cx, handle, "compare-cancel");
+    assert!(!shown(cx, handle, "compare-copy"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3472,6 +3648,49 @@ async fn the_files_and_log_tabs_show_the_jobs_files_and_events(cx: &mut TestAppC
     settle(cx);
     assert!(shown(cx, handle, "detail-log"));
     assert!(!shown(cx, handle, "files-count"));
+}
+
+/// Details names a few failed files. Of many it counts the reasons, and its
+/// button lists the files themselves: those of the Files tab that need a look.
+#[gpui_kit::test]
+async fn details_leads_from_many_failed_files_to_the_files_tab(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "manyfailed", RecentPeers::load(None)).await;
+    let failed = |n: usize| FailedFile {
+        path: format!("r/{n:04}.dpx"),
+        reason: "hash mismatch".into(),
+    };
+    agent.more.lock().unwrap().push(JobStatus {
+        id: 12,
+        failed: (0..120).map(failed).collect(),
+        conflicts: Vec::new(),
+        conflict_files: Vec::new(),
+        ..agent.done_job()
+    });
+    pump(cx, &view, |v| v.has_jobs());
+    let show = |cx: &mut TestAppContext, id| {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |v, cx| v.open_detail(id, window, cx));
+        })
+        .unwrap();
+        settle(cx);
+    };
+    show(cx, 5);
+    assert!(shown(cx, handle, "detail-body"));
+    assert!(!shown(cx, handle, "failed-in-files"), "one file is named");
+
+    show(cx, 12);
+    wait_until(cx, "the button", |cx| shown(cx, handle, "failed-in-files"));
+    // The list to take elsewhere has them all.
+    click(cx, handle, "failed-copy");
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.map(|list| list.lines().count()), Some(120));
+    click(cx, handle, "failed-in-files");
+    let detail = cx.read(|cx| view.read(cx).job_detail().clone());
+    wait_until(cx, "only problems", |cx| {
+        cx.read(|cx| detail.read(cx).files().1 == 3)
+    });
+    assert!(shown(cx, handle, "files-count"));
+    assert!(!shown(cx, handle, "detail-body"));
 }
 
 /// While a copy runs, the files being copied stay at the top of the Files

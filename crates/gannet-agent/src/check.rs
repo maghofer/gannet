@@ -1,4 +1,5 @@
-//! Checks as jobs: reading the list, and what a check leaves behind.
+//! Checks as jobs, against a list or another folder: reading the list, and
+//! what a check leaves behind.
 //!
 //! A check leaves three files in `state/jobs`, as a copy does: what was
 //! asked (`.job.json`), the report with the counts (`.report.json`), and
@@ -19,12 +20,31 @@ use serde::{Deserialize, Serialize};
 pub const RESULTS_SUFFIX: &str = ".check.jsonl";
 
 /// What a check was asked to do.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CheckSpec {
-    /// The checksum list.
+    /// The checksum list; empty if the files are compared with `original`.
     pub manifest: String,
     /// The folder its files are looked for in.
     pub folder: String,
+    /// The folder with the originals, if there is no list.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub original: String,
+}
+
+impl CheckSpec {
+    /// Whether two folders are compared, without a list.
+    pub fn is_comparison(&self) -> bool {
+        !self.original.is_empty()
+    }
+
+    /// What the files are checked against: the list or the other folder.
+    pub fn against(&self) -> &str {
+        match self.is_comparison() {
+            true => &self.original,
+            false => &self.manifest,
+        }
+    }
 }
 
 /// What came out, as the report has it.
@@ -42,6 +62,9 @@ pub struct CheckNote {
     pub not_checked: u64,
     pub unlisted: u64,
     pub unlisted_more: bool,
+    /// The folder with the originals, if there was no list.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub original: String,
 }
 
 impl CheckNote {
@@ -64,6 +87,7 @@ impl From<CheckNote> for CheckResult {
             not_checked: n.not_checked,
             unlisted: n.unlisted,
             unlisted_more: n.unlisted_more,
+            original: n.original,
         }
     }
 }
@@ -81,6 +105,7 @@ impl From<CheckResult> for CheckNote {
             not_checked: r.not_checked,
             unlisted: r.unlisted,
             unlisted_more: r.unlisted_more,
+            original: r.original,
         }
     }
 }
@@ -158,12 +183,30 @@ impl Checking {
             spec: CheckSpec {
                 manifest: manifest.path.display().to_string(),
                 folder: folder.display().to_string(),
+                original: String::new(),
             },
             checksum: manifest.checksum(),
             live: Mutex::new(Some(Arc::new(Check::new(
                 folder.to_owned(),
                 manifest.list,
                 manifest.path,
+            )))),
+            counts: Mutex::default(),
+        }
+    }
+
+    /// Of the files in `original` and in their copy.
+    pub fn compare(original: &Path, copy: &Path) -> Self {
+        Self {
+            spec: CheckSpec {
+                manifest: String::new(),
+                folder: copy.display().to_string(),
+                original: original.display().to_string(),
+            },
+            checksum: HashKind::Xxh128.name().to_owned(),
+            live: Mutex::new(Some(Arc::new(Check::compare(
+                original.to_owned(),
+                copy.to_owned(),
             )))),
             counts: Mutex::default(),
         }
@@ -189,6 +232,7 @@ impl Checking {
             not_checked: c.not_checked,
             unlisted: c.unlisted,
             unlisted_more: c.unlisted_more,
+            original: self.spec.original.clone(),
         }
     }
 

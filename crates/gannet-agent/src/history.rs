@@ -103,6 +103,7 @@ struct StoredReport {
     bytes_done: u64,
     flagged: Vec<FileNote>,
     failed: Vec<FileNote>,
+    second_try: Vec<FileNote>,
     empty_folders: u64,
     sender_skipped: u64,
     left_out: Vec<FileNote>,
@@ -257,14 +258,17 @@ fn past_job(jobs_dir: &Path, key: String) -> Option<PastJob> {
                 started_unix: start.started_unix,
                 error: match start.check {
                     None => "the agent stopped during this copy; run it again to resume",
+                    Some(ref c) if c.is_comparison() => {
+                        "the agent stopped during this comparison; compare again from the start"
+                    }
                     Some(_) => "the agent stopped during this check; check again from the start",
                 }
                 .into(),
                 check: start.check.map(|c| {
-                    let (manifest, folder) = (c.manifest, c.folder);
                     CheckNote {
-                        manifest,
-                        folder,
+                        manifest: c.manifest,
+                        folder: c.folder,
+                        original: c.original,
                         ..Default::default()
                     }
                     .into()
@@ -312,6 +316,7 @@ fn status_from_report(r: StoredReport, path: &Path) -> JobStatus {
         verified: r.verified,
         skipped: r.skipped,
         failed: notes(r.failed),
+        second_try: notes(r.second_try),
         flagged: notes(r.flagged),
         empty_folders: r.empty_folders,
         sender_skipped: r.sender_skipped,

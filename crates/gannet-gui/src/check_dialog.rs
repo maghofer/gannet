@@ -18,11 +18,11 @@ use std::rc::Rc;
 use crate::agent_link::AgentLink;
 use crate::picker::{self, Ask, Remember};
 
-/// The dialog's width.
-const WIDTH: f32 = 600.;
+/// The width of this dialog and of the one that compares folders.
+pub(crate) const WIDTH: f32 = 600.;
 
 /// Gets the job of the check that was started.
-type OnStart = Rc<dyn Fn(u64, &mut Window, &mut App)>;
+pub(crate) type OnStart = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 
 /// The dialog's content.
 pub struct CheckDialog {
@@ -144,39 +144,40 @@ impl CheckDialog {
         }));
         cx.notify();
     }
+}
 
-    fn render_place(
-        id: &'static str,
-        label: &'static str,
-        path: String,
-        change: Button,
-        cx: &App,
-    ) -> AnyElement {
-        h_flex()
-            .gap_3()
-            .items_start()
-            .min_h(px(28.))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(96.))
-                    .pt_0p5()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .aria_label(path.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .pt_0p5()
-                    .child(path),
-            )
-            .child(change.small().flex_none())
-            .into_any_element()
-    }
+/// A line of a dialog: what it is, its path, and the button to change it.
+pub(crate) fn render_place(
+    id: &'static str,
+    label: &'static str,
+    path: String,
+    change: Button,
+    cx: &App,
+) -> AnyElement {
+    h_flex()
+        .gap_3()
+        .items_start()
+        .min_h(px(28.))
+        .child(
+            div()
+                .flex_none()
+                .w(px(96.))
+                .pt_0p5()
+                .text_color(cx.theme().muted_foreground)
+                .child(label),
+        )
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(path.clone())
+                .flex_1()
+                .min_w_0()
+                .pt_0p5()
+                .child(path),
+        )
+        .child(change.small().flex_none())
+        .into_any_element()
 }
 
 /// What is in the list: "1,284 files, XXH128".
@@ -220,7 +221,7 @@ impl Render for CheckDialog {
                 "Reads every file in the list from the disk and compares its checksum. \
                  No file is changed.",
             ))
-            .child(Self::render_place(
+            .child(render_place(
                 "check-list",
                 "Checksum list",
                 self.list.clone(),
@@ -230,7 +231,7 @@ impl Render for CheckDialog {
                     .on_click(cx.listener(|this, _, window, cx| this.change_list(window, cx))),
                 cx,
             ))
-            .child(Self::render_place(
+            .child(render_place(
                 "check-folder",
                 "Files in",
                 self.folder(),

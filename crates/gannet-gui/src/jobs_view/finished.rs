@@ -450,6 +450,7 @@ pub(crate) fn finished_text(ended: &[JobStatus]) -> (&'static str, String, bool)
         (_, []) => {
             let (text, ok) = checks_text(&checks);
             let title = match checks.len() {
+                1 if crate::model::is_comparison(&checks[0]) => "Comparison finished",
                 1 => "Check finished",
                 _ => "Checks finished",
             };
@@ -606,7 +607,12 @@ fn copies_text(ended: &[JobStatus]) -> (String, bool) {
         ));
     }
     let ok = problems == 0 && decide == 0;
-    (format!("{}.", parts.join(", ")), ok)
+    let mut text = format!("{}.", parts.join(", "));
+    let again: usize = ended.iter().map(|j| j.second_try.len()).sum();
+    if again > 0 {
+        text += &format!(" {} needed a second try.", plural(again, "file", "files"));
+    }
+    (text, ok)
 }
 
 #[cfg(test)]
@@ -689,6 +695,18 @@ mod tests {
 
     fn says(title: &str, text: &str, ok: bool) -> Option<(String, String, bool)> {
         Some((title.into(), text.into(), ok))
+    }
+
+    #[test]
+    fn files_that_needed_a_second_try_are_told() {
+        let mut one = here(1, JobState::Done);
+        one.second_try = vec![FailedFile::default()];
+        let (_, text, ok) = finished_text(&[one, here(2, JobState::Done)]);
+        assert!(
+            text.ends_with("verified). 1 file needed a second try."),
+            "{text}"
+        );
+        assert!(ok);
     }
 
     /// A copy to several targets is one copy, and is told once.

@@ -6,6 +6,7 @@ mod awake;
 pub mod check;
 pub mod checksums;
 pub mod discovery;
+mod disks;
 pub mod drops;
 mod file_log;
 pub mod history;

@@ -23,6 +23,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{ResizableState, resizable_panel, v_resizable},
     status_bar::StatusBar,
     table::{DataTable, TableEvent, TableState},
@@ -860,7 +861,7 @@ impl JobsView {
         if card.job.is_none() {
             self.stop(card);
         } else if card.is_check() {
-            pane::confirm_cancel_check(self.link.clone(), id, card.name(), window, cx);
+            pane::confirm_cancel_check(self.link.clone(), card, window, cx);
         } else {
             let jobs = self.jobs_of(id).into_iter().filter(|c| pane::can_cancel(c));
             let jobs = jobs.map(|c| c.row.id).collect();
@@ -895,12 +896,21 @@ impl JobsView {
         });
     }
 
-    /// Check what check `id` did once more: the same list and folder, which
-    /// can be changed first.
+    /// Compare folders…: which two is asked in the dialog.
+    pub fn compare_folders(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.open_compare(String::new(), String::new(), window, cx);
+    }
+
+    /// Check what check `id` did once more: the same list and folder (or the
+    /// same two folders), which can be changed first.
     pub fn check_again(&mut self, id: u64, window: &mut Window, cx: &mut Context<'_, Self>) {
         let check = (self.link.snapshot().jobs.get(&id)).and_then(|j| j.check.clone());
-        if let Some(check) = check {
-            self.open_check(check.manifest, check.folder, window, cx);
+        match check {
+            Some(check) if !check.original.is_empty() => {
+                self.open_compare(check.original, check.folder, window, cx);
+            }
+            Some(check) => self.open_check(check.manifest, check.folder, window, cx),
+            None => {}
         }
     }
 
@@ -912,8 +922,28 @@ impl JobsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let started = Self::select_started(cx);
+        crate::check_dialog::open(self.link.clone(), list, folder, window, cx, started);
+    }
+
+    /// The same for a comparison.
+    fn open_compare(
+        &mut self,
+        original: String,
+        copy: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let started = Self::select_started(cx);
+        crate::compare_dialog::open(self.link.clone(), original, copy, window, cx, started);
+    }
+
+    /// Selects a job that was just started, also if the list hid it.
+    fn select_started(
+        cx: &Context<'_, Self>,
+    ) -> impl Fn(u64, &mut Window, &mut App) + 'static + use<> {
         let this = cx.weak_entity();
-        let started = move |id, window: &mut Window, cx: &mut App| {
+        move |id, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 this.set_tab(WindowTab::Local, cx);
                 if !this.filter.keeps(RowStatus::Running) {
@@ -922,8 +952,7 @@ impl JobsView {
                 this.open_detail(id, window, cx);
                 cx.notify();
             });
-        };
-        crate::check_dialog::open(self.link.clone(), list, folder, window, cx, started);
+        }
     }
 
     /// Open New copy filled in like job `id`: same sender, source and
@@ -2078,10 +2107,11 @@ impl JobsView {
             .child(
                 Button::new("check-files")
                     .small()
-                    .label(if narrow { "Check…" } else { "Check files…" })
-                    .tooltip("Compare files with a list of their checksums")
+                    .label(if narrow { "Check" } else { "Check files" })
+                    .tooltip("Compare files with a list of their checksums or with the originals")
+                    .dropdown_caret(true)
                     .disabled(!connected)
-                    .on_click(cx.listener(|this, _, window, cx| this.check_files(window, cx))),
+                    .dropdown_menu(check_menu(&cx.entity())),
             )
             .child(
                 tool("tool-pause", IconName::Pause, "Pause", can_pause)
@@ -2579,6 +2609,26 @@ impl JobsView {
                 ),
             })
             .text_color(cx.theme().foreground)
+    }
+}
+
+/// The ways to check files: with a list, or with the originals.
+fn check_menu(
+    view: &Entity<JobsView>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<'_, PopupMenu>) -> PopupMenu + 'static {
+    type Open = fn(&mut JobsView, &mut Window, &mut Context<'_, JobsView>);
+    let view = view.downgrade();
+    move |menu, _, _| {
+        let items: [(&str, Open); 2] = [
+            ("With a checksum list…", JobsView::check_files),
+            ("Compare two folders…", JobsView::compare_folders),
+        ];
+        items.into_iter().fold(menu, |menu, (label, open)| {
+            let view = view.clone();
+            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| open(this, window, cx));
+            }))
+        })
     }
 }
 

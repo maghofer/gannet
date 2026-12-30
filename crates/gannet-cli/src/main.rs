@@ -6,7 +6,7 @@
 mod agent_busy;
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
@@ -26,7 +26,9 @@ use gannet_api::v1::{
     Pairing, PairingAnswer, PairingList, PairingState, PeerDir, PeerDirRequest, PeerRef,
     ResolveConflictsRequest, SpeedLimit, TrustedList,
 };
-use gannet_api::v1::{CheckFilesRequest, CheckResult, JobFile, JobFilesRequest};
+use gannet_api::v1::{
+    CheckFilesRequest, CheckResult, CompareFoldersRequest, JobFile, JobFilesRequest,
+};
 use gannet_api::v1::{
     ChecksumFormat, ChecksumList, SaveChecksumsRequest, SaveChecksumsUpdate, SavedChecksums,
 };
@@ -172,6 +174,20 @@ enum Cmd {
         #[arg(long)]
         detach: bool,
     },
+    /// Compare a folder with a copy of it by contents, also one made without
+    /// gannet. Each file is read from both; nothing is changed. Exit code 0:
+    /// the copy has every file, with the same contents. 1: not so. 2: the
+    /// comparison did not get to its end. Files that are only in the copy are
+    /// counted, but are no problem.
+    Compare {
+        /// The folder with the originals.
+        original: PathBuf,
+        /// The copy to compare it with.
+        copy: PathBuf,
+        /// Print the job ID and return instead of following the comparison.
+        #[arg(long)]
+        detach: bool,
+    },
     /// Stop a job for good, also one that is paused or waits to be tried again:
     /// files copied stay, unfinished ones are deleted. `gannet resume` still copies what is missing.
     Cancel {
@@ -184,8 +200,14 @@ enum Cmd {
         /// Job ID.
         id: u64,
     },
+    /// Let a queued job start before the others that wait, as soon as its
+    /// disks are free. What runs goes on.
+    StartNext {
+        /// Job ID.
+        id: u64,
+    },
     /// Run a paused, cancelled, failed or interrupted job again; only what
-    /// is not verified yet is copied. A check starts over.
+    /// is not verified yet is copied. A check or comparison starts over.
     Resume {
         /// Job ID. Several targets of one copy go on together (what they lack
         /// is read once) if all their jobs are given.
@@ -324,11 +346,31 @@ fn state_name(s: &JobStatus) -> &'static str {
     }
 }
 
-/// "3 OK, 1 changed".
+/// Whether it is of two folders, and not of files against a list.
+fn is_comparison(c: &CheckResult) -> bool {
+    !c.original.is_empty()
+}
+
+/// What a queued job waits for, and its place.
+fn waits_for(s: &JobStatus) -> String {
+    match &s.queue_place {
+        Some(place) => {
+            let text = gannet_api::text::in_line(place);
+            text.replacen("Next", "next", 1)
+        }
+        None => "waits for the job on the same disk that runs now".to_owned(),
+    }
+}
+
+/// "3 OK, 1 changed"; of two folders "3 the same, 1 different".
 fn check_counts(c: &CheckResult) -> String {
-    let mut text = format!("{} OK", thousands(c.ok));
+    let (ok, changed) = match is_comparison(c) {
+        true => ("the same", "different"),
+        false => ("OK", "changed"),
+    };
+    let mut text = format!("{} {ok}", thousands(c.ok));
     for (n, what) in [
-        (c.changed, "changed"),
+        (c.changed, changed),
         (c.missing, "missing"),
         (c.unreadable, "unreadable"),
         (c.not_checked, "not checked"),
@@ -340,14 +382,16 @@ fn check_counts(c: &CheckResult) -> String {
     text
 }
 
-/// Whether every file in the list is what it says.
+/// Whether every file in the list is what it says, or every original is in
+/// the copy.
 fn all_good(c: &CheckResult) -> bool {
     c.changed + c.missing + c.unreadable + c.not_checked == 0 && c.ok > 0
 }
 
 /// A file a check found something wrong with.
-fn problem_line(f: &JobFile) -> String {
+fn problem_line(f: &JobFile, comparison: bool) -> String {
     let what = match f.state.as_str() {
+        "different" if comparison => "DIFFERENT",
         "different" => "CHANGED",
         "missing" => return format!("MISSING {}", f.path),
         "unreadable" => "UNREADABLE",
@@ -363,10 +407,14 @@ async fn report_check(
     check: &CheckResult,
 ) -> anyhow::Result<ExitCode> {
     let secs = s.elapsed_ms as f64 / 1000.0;
+    let (what, done, others) = match is_comparison(check) {
+        true => ("comparison", "compared", "that are only in the copy"),
+        false => ("check", "checked", "in the folder that are not in the list"),
+    };
     if s.state != JobState::Done as i32 {
         let why = match state_name(s) {
-            "failed" => format!("check failed: {}", s.error),
-            state => format!("check {state} after {secs:.1} s, with no result"),
+            "failed" => format!("{what} failed: {}", s.error),
+            state => format!("{what} {state} after {secs:.1} s, with no result"),
         };
         println!("{why}\nstart over with: gannet resume {}", s.id);
         return Ok(ExitCode::from(2));
@@ -381,7 +429,7 @@ async fn report_check(
         };
         let page = client.list_job_files(request).await?.into_inner();
         for f in &page.files {
-            println!("{}", problem_line(f));
+            println!("{}", problem_line(f, is_comparison(check)));
         }
         offset += u32::try_from(page.files.len()).unwrap_or(u32::MAX);
         if page.files.is_empty() || offset >= page.total {
@@ -389,13 +437,13 @@ async fn report_check(
         }
     }
     println!(
-        "checked in {secs:.1} s ({}): {}",
+        "{done} in {secs:.1} s ({}): {}",
         check.checksum,
         check_counts(check)
     );
     if check.unlisted > 0 {
         println!(
-            "note: files in the folder that are not in the list: {}{}",
+            "note: files {others}: {}{}",
             if check.unlisted_more {
                 "more than "
             } else {
@@ -403,6 +451,9 @@ async fn report_check(
             },
             thousands(check.unlisted)
         );
+    }
+    if is_comparison(check) && s.files_total == 0 {
+        println!("the folder with the originals has no files");
     }
     Ok(ExitCode::from(u8::from(!all_good(check))))
 }
@@ -414,17 +465,42 @@ async fn check(
     dir: Option<PathBuf>,
     detach: bool,
 ) -> anyhow::Result<ExitCode> {
-    // The agent has another working directory.
-    let full = |path: PathBuf| {
-        std::path::absolute(&path)
-            .map(|p| p.display().to_string())
-            .with_context(|| format!("cannot tell where {} is", path.display()))
-    };
     let request = CheckFilesRequest {
-        manifest: full(manifest)?,
-        folder: dir.map(full).transpose()?.unwrap_or_default(),
+        manifest: full_path(&manifest)?,
+        folder: (dir.as_deref().map(full_path).transpose()?).unwrap_or_default(),
     };
     let started = client.check_files(request).await;
+    follow_check(client, started, detach).await
+}
+
+/// Start comparing the files in `original` with those in `copy`.
+async fn compare(
+    client: &mut AgentClient<Channel>,
+    original: &Path,
+    copy: &Path,
+    detach: bool,
+) -> anyhow::Result<ExitCode> {
+    let request = CompareFoldersRequest {
+        original: full_path(original)?,
+        copy: full_path(copy)?,
+    };
+    let started = client.compare_folders(request).await;
+    follow_check(client, started, detach).await
+}
+
+/// The agent has another working directory.
+fn full_path(path: &Path) -> anyhow::Result<String> {
+    std::path::absolute(path)
+        .map(|p| p.display().to_string())
+        .with_context(|| format!("cannot tell where {} is", path.display()))
+}
+
+/// Follow the check that was `started` to its end, or print its job ID.
+async fn follow_check(
+    client: &mut AgentClient<Channel>,
+    started: Result<gannet_api::tonic::Response<JobRef>, gannet_api::tonic::Status>,
+    detach: bool,
+) -> anyhow::Result<ExitCode> {
     let id = started
         .map_err(|e| anyhow::anyhow!(gannet_api::status_text(&e)))?
         .into_inner()
@@ -517,6 +593,12 @@ fn report(s: &JobStatus) -> ExitCode {
                 println!("WARNING {}: {}", f.path, f.reason);
             }
             and_more(s, s.incomplete_sequences, s.missing_frames.len());
+            for f in &s.second_try {
+                println!(
+                    "SECOND TRY {}: copied, but failed at first: {}",
+                    f.path, f.reason
+                );
+            }
             for f in &s.flagged {
                 println!("FLAGGED {}: {}", f.path, f.reason);
             }
@@ -692,7 +774,7 @@ async fn watch(client: &mut AgentClient<Channel>, id: u64) -> anyhow::Result<Exi
             }
         };
         if s.state == JobState::Queued as i32 && !said_queued {
-            eprintln!("queued: waits for the job on the same disk that runs now");
+            eprintln!("queued: {}", waits_for(&s));
             said_queued = true;
         }
         let known = s.files_total > 0 || s.bytes_done > 0 || s.elapsed_ms >= 1000;
@@ -1528,7 +1610,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     j.from,
                     j.source,
                     j.dest,
-                    progress_line(&j)
+                    match JobState::try_from(j.state) {
+                        Ok(JobState::Queued) => waits_for(&j),
+                        _ => progress_line(&j),
+                    }
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -1730,6 +1815,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             dir,
             detach,
         } => check(&mut client, manifest, dir, detach).await,
+        Cmd::Compare {
+            original,
+            copy,
+            detach,
+        } => compare(&mut client, &original, &copy, detach).await,
         Cmd::Cancel { id } => {
             client.cancel_job(JobRef { id }).await?;
             println!("cancel requested for job {id}");
@@ -1754,6 +1844,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Pause { id } => {
             client.pause_job(JobRef { id }).await?;
             println!("pause requested for job {id}; continue with: gannet resume {id}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::StartNext { id } => {
+            client.start_next(JobRefs { ids: vec![id] }).await?;
+            println!("job {id} starts as soon as its disks are free");
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Resume { ids, detach } => {
@@ -1824,6 +1919,26 @@ mod tests {
         };
         assert_eq!(progress_line(&s), text);
         assert!(!all_good(&CheckResult::default()), "nothing was checked");
+    }
+
+    #[test]
+    fn a_comparison_has_words_of_its_own() {
+        let c = CheckResult {
+            original: "/a".into(),
+            ok: 3,
+            changed: 1,
+            missing: 2,
+            ..Default::default()
+        };
+        assert_eq!(check_counts(&c), "3 the same, 1 different, 2 missing");
+        let f = JobFile {
+            path: "x".into(),
+            state: "different".into(),
+            note: "why".into(),
+            ..Default::default()
+        };
+        assert_eq!(problem_line(&f, true), "DIFFERENT x: why");
+        assert_eq!(problem_line(&f, false), "CHANGED x: why");
     }
 
     #[test]
