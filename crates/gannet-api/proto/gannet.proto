@@ -1035,6 +1035,10 @@ message JobStatus {
   bool sets_pace = 48;
   // While it is queued: what for, and its place.
   QueuePlace queue_place = 49;
+  // Part of `verified`: files that failed at first and were copied when the
+  // job tried them once more at its end, with why the first try failed. A
+  // file in `failed` had that second try too, where one could help.
+  repeated FailedFile second_try = 50;
 }
 
 // One job at a time writes to a disk, and one at a time uses a hard disk,

@@ -32,19 +32,15 @@ use gpui_kit::{
 };
 
 use crate::agent_link::AgentLink;
-use crate::model::{conflict_lines, detail_facts, is_running, source_location};
+use crate::model::{conflict_lines, detail_facts, is_running};
 
 /// The tabs of the pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PanelTab {
-    /// Where the job stands: progress, speed, decisions, counts.
+    /// What needs a decision or a look, how it went, and what it was started
+    /// with.
     #[default]
     Status,
-    /// What it copies and where: paths, Copy or Move, existing files,
-    /// filters.
-    Setup,
-    /// How it checks and copies: verification, metadata, streams.
-    Options,
     /// Every file and where it stands.
     Files,
     /// What happened, with times.
@@ -53,19 +49,11 @@ pub enum PanelTab {
 
 impl PanelTab {
     /// Every tab, in order.
-    pub const ALL: [Self; 5] = [
-        Self::Files,
-        Self::Status,
-        Self::Setup,
-        Self::Options,
-        Self::Log,
-    ];
+    pub const ALL: [Self; 3] = [Self::Files, Self::Status, Self::Log];
 
     fn id(self) -> &'static str {
         match self {
             Self::Status => "tab-details",
-            Self::Setup => "tab-setup",
-            Self::Options => "tab-options",
             Self::Files => "tab-files",
             Self::Log => "tab-log",
         }
@@ -74,8 +62,6 @@ impl PanelTab {
     fn label(self) -> &'static str {
         match self {
             Self::Status => "Details",
-            Self::Setup => "Setup",
-            Self::Options => "Options",
             Self::Files => "Files",
             Self::Log => "Log",
         }
@@ -356,15 +342,15 @@ impl JobDetail {
     /// problems first.
     fn choose_tab(&mut self) {
         if self.is_check() {
-            self.tab = match self.chosen_tab {
-                PanelTab::Setup | PanelTab::Options => PanelTab::Files,
-                tab => tab,
-            };
+            self.tab = self.chosen_tab;
             return;
         }
         let look = self.job.as_ref().is_some_and(|j| {
             !is_running(j)
-                && !(j.conflicts.is_empty() && j.failed.is_empty() && j.flagged.is_empty())
+                && !(j.conflicts.is_empty()
+                    && j.failed.is_empty()
+                    && j.flagged.is_empty()
+                    && j.second_try.is_empty())
         });
         self.tab = if look {
             PanelTab::Status
@@ -456,6 +442,68 @@ impl JobDetail {
         .detach();
     }
 
+    /// List every file in the Files tab, or only those that need a look.
+    fn filter_files(&mut self, problems_only: bool) {
+        self.files.problems_only = problems_only;
+        self.files.for_key = None;
+        self.files.fetched = false;
+        self.files.scroll.set_offset(gpui_kit::Point::default());
+    }
+
+    /// Files to look into: a few by name, more of them as one line for each
+    /// reason. Copy list has them all, and so has the Files tab, if they need
+    /// a look (`in_files`).
+    fn render_problems(
+        &self,
+        id: &'static str,
+        title: &str,
+        files: &[gannet_api::v1::FailedFile],
+        in_files: bool,
+        cx: &Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        if files.is_empty() {
+            return None;
+        }
+        let (lines, each) = crate::model::problem_lines(files);
+        let title = format!("{title} ({})", crate::model::thousands(files.len() as u64));
+        // To look into them with other tools.
+        let list = crate::model::list_text(files);
+        let copy = Button::new(SharedString::from(format!("{id}-copy")))
+            .small()
+            .icon(IconName::Copy)
+            .label("Copy list")
+            .tooltip("Copy the paths, each with the reason")
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(list.clone()));
+            });
+        Some(
+            v_flex()
+                .id(id)
+                .gap_1()
+                .child(
+                    h_flex()
+                        .pb_1()
+                        .gap_2()
+                        .child(title)
+                        .when(in_files && !each, |this| {
+                            this.child(
+                                Button::new(SharedString::from(format!("{id}-in-files")))
+                                    .small()
+                                    .label("Show in Files")
+                                    .tooltip("Every file that needs a look, with the reason")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.filter_files(true);
+                                        this.set_tab(PanelTab::Files, cx);
+                                    })),
+                            )
+                        })
+                        .child(copy),
+                )
+                .children(lines.into_iter().map(|(path, why)| note_row(path, why, cx)))
+                .into_any_element(),
+        )
+    }
+
     fn render_files(
         &self,
         id: &'static str,
@@ -479,29 +527,15 @@ impl JobDetail {
         if rows.is_empty() {
             return None;
         }
-        let theme = cx.theme();
         let more = usize::try_from(total)
             .unwrap_or(usize::MAX)
             .saturating_sub(rows.len().min(LIST_MAX));
         let job = self.id.unwrap_or_default();
         Some(
             section(id, format!("{title} ({total})"), cx)
-                .children(rows.into_iter().take(LIST_MAX).map(|(path, why)| {
-                    h_flex()
-                        .min_h(FILE_ROW)
-                        .gap_3()
-                        .items_start()
-                        .child(div().w_2_5().flex_none().child(path))
-                        .when(!why.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(theme.muted_foreground)
-                                    .child(why),
-                            )
-                        })
-                }))
+                .children(
+                    (rows.into_iter().take(LIST_MAX)).map(|(path, why)| note_row(path, why, cx)),
+                )
                 .when(more > 0, |this| this.child(more_line(more, job, cx)))
                 .into_any_element(),
         )
@@ -642,82 +676,6 @@ impl JobDetail {
 }
 
 impl JobDetail {
-    /// The Setup tab: where from and where to, Copy or Move, existing files
-    /// and filters, as the job was started.
-    fn render_setup(&self, job: &JobStatus, cx: &Context<'_, Self>) -> AnyElement {
-        tab_body("detail-setup")
-            .child(self.render_paths(job, cx))
-            .child(fact_rows("setup-facts", crate::model::setup_facts(job), cx))
-            .into_any_element()
-    }
-
-    /// Source and destination in full, each with Copy path, and Reveal for
-    /// the destination folder.
-    fn render_paths(&self, job: &JobStatus, cx: &Context<'_, Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let row = |id: &'static str, label: &'static str, path: String, reveal: bool| {
-            let copy = path.clone();
-            let open = path.clone();
-            h_flex()
-                .id(id)
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(140.))
-                        .flex_none()
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        // Break long paths after a separator, not inside a name.
-                        .child(crate::model::breakable_path(&path)),
-                )
-                .when(reveal, |this| {
-                    this.child(
-                        Button::new(SharedString::from(format!("{id}-reveal")))
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::FolderOpen)
-                            .tooltip("Open folder")
-                            .on_click(move |_, _, cx| {
-                                cx.open_with_system(std::path::Path::new(&open));
-                            }),
-                    )
-                })
-                .child(
-                    Button::new(SharedString::from(format!("{id}-copy")))
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Copy)
-                        .tooltip("Copy path")
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                        }),
-                )
-        };
-        // Several copied together: each on its own line.
-        let several = job.request.as_ref().map(|r| &r.local_sources);
-        let from = match several.filter(|s| !s.is_empty()) {
-            Some(several) => {
-                let mut lines = several[..several.len().min(LIST_MAX)].join("\n");
-                if let Some(more) = several.len().checked_sub(LIST_MAX).filter(|n| *n > 0) {
-                    lines += &format!("\nand {more} more");
-                }
-                lines
-            }
-            None => source_location(job),
-        };
-        v_flex()
-            .gap_1()
-            .child(row("detail-source", "From", from, false))
-            .child(row("detail-dest", "To", job.dest.clone(), true))
-    }
-}
-
-impl JobDetail {
     /// Which files the Files tab lists, and how many, at the right of the
     /// tabs.
     fn render_files_filter(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -725,10 +683,7 @@ impl JobDetail {
         let choice = |id: &'static str, label: &'static str, problems: bool| {
             crate::ui::choice(id, label, list.problems_only == problems).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    this.files.problems_only = problems;
-                    this.files.for_key = None;
-                    this.files.fetched = false;
-                    this.files.scroll.set_offset(gpui_kit::Point::default());
+                    this.filter_files(problems);
                     this.refresh_files(cx);
                     cx.notify();
                 },
@@ -1074,6 +1029,42 @@ fn tab_body(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
         .gap_3()
 }
 
+/// A file and what there is to say about it.
+fn note_row(path: String, why: String, cx: &Context<'_, JobDetail>) -> impl IntoElement {
+    h_flex()
+        .min_h(FILE_ROW)
+        .gap_3()
+        .items_start()
+        .child(div().w_2_5().flex_none().child(path))
+        .when(!why.is_empty(), |this| {
+            this.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(why),
+            )
+        })
+}
+
+/// Narrower than this, the two columns of Details go one under the other.
+const FACTS_COLUMN: gpui_kit::Pixels = px(360.);
+
+/// One of the two columns of Details.
+fn facts_column(
+    id: &'static str,
+    title: &'static str,
+    facts: Vec<(&'static str, String)>,
+    cx: &Context<'_, JobDetail>,
+) -> impl IntoElement {
+    v_flex()
+        .flex_1()
+        .min_w(FACTS_COLUMN)
+        .gap_1()
+        .child(div().pb_1().child(title))
+        .child(fact_rows(id, facts, cx))
+}
+
 /// Label and value rows, labels in one column.
 fn fact_rows(
     id: &'static str,
@@ -1136,19 +1127,19 @@ impl Render for JobDetail {
         let facts = detail_facts(&job);
         let check = crate::model::is_check(&job);
         // The Files tab lists what is wrong with the files of a check.
-        let failed: Vec<_> = job
-            .failed
-            .iter()
-            .filter(|_| !check)
-            .map(|f| (f.path.clone(), f.reason.clone()))
-            .collect();
+        let failed = if check { &[][..] } else { &job.failed[..] };
         let notes = |files: &[gannet_api::v1::FailedFile]| -> crate::model::Notes {
             files
                 .iter()
                 .map(|f| (f.path.clone(), f.reason.clone()))
                 .collect()
         };
-        let flagged = notes(&job.flagged);
+        let second_try: Vec<_> = (job.second_try.iter())
+            .map(|f| gannet_api::v1::FailedFile {
+                path: f.path.clone(),
+                reason: format!("at first: {}", f.reason),
+            })
+            .collect();
         let renamed: Vec<_> = job
             .renamed
             .iter()
@@ -1179,8 +1170,21 @@ impl Render for JobDetail {
             })
             // What needs a decision or a look, first.
             .children(self.render_conflicts(&job, cx))
-            .children(self.render_files("failed", "Failed", failed, cx))
-            .children(self.render_files("flagged", "Changed during the copy", flagged, cx))
+            .children(self.render_problems("failed", "Failed", failed, true, cx))
+            .children(self.render_problems(
+                "flagged",
+                "Changed during the copy",
+                &job.flagged,
+                true,
+                cx,
+            ))
+            .children(self.render_problems(
+                "second-try",
+                crate::model::SECOND_TRY,
+                &second_try,
+                false,
+                cx,
+            ))
             .children(self.render_first_files(
                 "left-out",
                 crate::model::LEFT_OUT,
@@ -1202,8 +1206,25 @@ impl Render for JobDetail {
                 job.incomplete_sequences,
                 cx,
             ))
-            // What the job did.
-            .child(fact_rows("facts", facts, cx))
+            // What the job did, beside what it was asked to do.
+            .child(if check {
+                // It has no options.
+                fact_rows("facts", facts, cx).into_any_element()
+            } else {
+                h_flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_x_6()
+                    .gap_y_3()
+                    .child(facts_column("facts", "Result", facts, cx))
+                    .child(facts_column(
+                        "start-facts",
+                        "Started with",
+                        crate::model::start_facts(&job),
+                        cx,
+                    ))
+                    .into_any_element()
+            })
             .children(self.render_files("renamed", "Renamed", renamed, cx))
             .children(self.render_files("kept", "Kept as they were", kept, cx))
             .children(
@@ -1219,14 +1240,6 @@ impl Render for JobDetail {
             );
         let body = match self.tab {
             PanelTab::Status => status_body.into_any_element(),
-            PanelTab::Setup => self.render_setup(&job, cx),
-            PanelTab::Options => tab_body("detail-options")
-                .child(fact_rows(
-                    "options-facts",
-                    crate::model::option_facts(&job),
-                    cx,
-                ))
-                .into_any_element(),
             PanelTab::Files => self.render_file_list(cx),
             PanelTab::Log => render_log(&job, cx),
         };
@@ -1241,17 +1254,10 @@ impl Render for JobDetail {
                     .gap_1()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .children(
-                        (PanelTab::ALL.into_iter())
-                            .filter(|t| {
-                                !(check && matches!(t, PanelTab::Setup | PanelTab::Options))
-                            })
-                            .map(|t| {
-                                crate::ui::choice(t.id(), t.label(), t == self.tab).on_click(
-                                    cx.listener(move |this, _, _, cx| this.set_tab(t, cx)),
-                                )
-                            }),
-                    )
+                    .children((PanelTab::ALL.into_iter()).map(|t| {
+                        crate::ui::choice(t.id(), t.label(), t == self.tab)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_tab(t, cx)))
+                    }))
                     .child(div().flex_1())
                     .when(self.tab == PanelTab::Files, |this| {
                         this.child(self.render_files_filter(cx))

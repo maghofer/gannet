@@ -17,7 +17,13 @@
 //! size or mtime changed at the source, and every `Failed` row, is reset and
 //! fetched again; unchanged `Committed` rows are skipped, unless
 //! the file at the destination is no longer the one copied.
+//!
+//! Second round: a file that fails is set aside by its keeper, and fetched
+//! once more when all others are settled. The streams stay open until then,
+//! because the sender forgets the job once the last one has ended. Only what
+//! fails twice is reported as failed.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -38,7 +44,7 @@ use crate::proto::{self, Frame, FrameReader, Msg, ProtoError, WireIssue, write_m
 use crate::receiver::keep::{Ending, FileWork, Keeper, Kept, Part, Parts, Plan, Returning, Work};
 use crate::receiver::sink::PartialSink;
 use crate::receiver::tune::{Action, Tuner};
-use crate::receiver::write::{Block, Checkpoints, Lane, Pool, Shared, WriteCmd, write_loop};
+use crate::receiver::write::{Block, Checkpoints, Lane, Pool, Shared, Try, WriteCmd, write_loop};
 use crate::secure::Wire;
 use crate::{Error, Result};
 
@@ -121,6 +127,19 @@ pub struct OnConnected(pub Arc<dyn Fn(bool) + Send + Sync>);
 impl std::fmt::Debug for OnConnected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("OnConnected")
+    }
+}
+
+/// Called for each file that failed and is tried once more at the end: its
+/// path and why.
+#[derive(Clone)]
+pub struct OnSetAside(pub Arc<TellWhy>);
+
+type TellWhy = dyn Fn(&str, &str) + Send + Sync;
+
+impl std::fmt::Debug for OnSetAside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnSetAside")
     }
 }
 
@@ -245,6 +264,13 @@ impl Progress {
         lock(&self.starts)
             .remove(&file)
             .map_or(Duration::ZERO, |at| at.elapsed())
+    }
+
+    /// `file` failed and is tried again much later.
+    pub(super) fn set_aside(&self, file: FileId) {
+        self.gave_back(file);
+        // The time until then is none it took.
+        lock(&self.starts).remove(&file);
     }
 
     /// `file` goes back to the queue.
@@ -422,8 +448,12 @@ pub struct ReceiveReport {
     pub verified: u64,
     /// Files already committed and unchanged.
     pub skipped: u64,
-    /// Files not committed, with the reason.
+    /// Files not committed, with the reason. Each had a second try, unless
+    /// that could not help.
     pub failed: Vec<(String, String)>,
+    /// Part of `verified`: files that failed at first and were copied on the
+    /// second try, with why the first one failed.
+    pub second_try: Vec<(String, String)>,
     /// Files not committed because they changed at the source during the
     /// copy, with what changed. Left for the user to decide.
     pub flagged: Vec<(String, String)>,
@@ -503,6 +533,8 @@ pub(super) enum Event {
     Planned { target: usize, plans: Vec<Plan> },
     /// A file whose stream broke, with the targets that still want it.
     Returned(Option<Work>),
+    /// A target has settled all files it was to get so far.
+    Settled,
     /// A stream ended.
     WorkerDone { end: StreamEnd },
 }
@@ -581,6 +613,8 @@ pub struct TargetOptions {
     pub checkpoint_every: Option<u64>,
     /// Told of each file once it is in place.
     pub on_finished: Option<OnFinished>,
+    /// Told of each file that failed and is tried once more.
+    pub on_set_aside: Option<OnSetAside>,
     /// Told how it ended for this target as soon as it did.
     pub on_ended: Option<OnEnded>,
 }
@@ -614,6 +648,7 @@ pub fn receive<J: Journal + Send, F: DestFs + Send, P: PartialSink>(
         decisions: cfg.decisions.clone(),
         checkpoint_every: None,
         on_finished: cfg.on_finished.clone(),
+        on_set_aside: None,
         on_ended: None,
     };
     let target = Target {
@@ -798,8 +833,8 @@ fn any_live(targets: &[Shared<'_>]) -> bool {
 #[derive(Default)]
 struct Feed {
     queue: Mutex<VecDeque<Work>>,
-    /// Set once no more manifest batches arrive; until then idle streams
-    /// wait.
+    /// Set once nothing more is queued, neither from the manifest nor for a
+    /// second try; until then idle streams wait.
     listed: AtomicBool,
     streams: StreamCount,
     /// Files on their way back from a stream that broke.
@@ -844,6 +879,7 @@ impl Planning {
                 entry,
                 parts: Parts::new(parts)?,
                 again: false,
+                second: false,
             })
         });
         wanted.collect()
@@ -890,6 +926,7 @@ impl<'scope> Run<'_, 'scope, '_> {
                 lane: Arc::clone(&lane),
                 stream: target.progress.next_stream.fetch_add(1, Ordering::Relaxed),
                 file: None,
+                second: false,
             });
             target.progress.streams.fetch_add(1, Ordering::Relaxed);
             self.scope.spawn(move || write_loop(target, &lane, &keep));
@@ -1020,7 +1057,6 @@ impl<'scope> Run<'_, 'scope, '_> {
                 }
             }
             if read && live && planning.is_empty() {
-                feed.listed.store(true, Ordering::Relaxed);
                 listed = true;
             }
             if planning.is_empty()
@@ -1043,6 +1079,21 @@ impl<'scope> Run<'_, 'scope, '_> {
                     tuner.set_actual(feed.streams.running.load(Ordering::Relaxed));
                 } else {
                     let _ = conn.send(&Msg::Bye);
+                }
+            }
+            if listed && live && !feed.listed.load(Ordering::Relaxed) {
+                let mut wanted = targets.iter().filter(|t| t.live());
+                if wanted.all(Shared::all_settled) {
+                    let again = second_round(targets);
+                    let any = !again.is_empty();
+                    lock(&feed.queue).extend(again);
+                    feed.listed.store(true, Ordering::Relaxed);
+                    if any && self.workers == 0 {
+                        self.attach();
+                    }
+                } else if self.workers == 0 && feed.returning.load(Ordering::Relaxed) == 0 {
+                    // All streams were lost.
+                    feed.listed.store(true, Ordering::Relaxed);
                 }
             }
             if self.workers == 0
@@ -1139,6 +1190,8 @@ impl<'scope> Run<'_, 'scope, '_> {
                     }
                     feed.returning.fetch_sub(1, Ordering::Relaxed);
                 }
+                // Looked at above.
+                Event::Settled => {}
                 Event::WorkerDone { end } => {
                     self.workers -= 1;
                     match end {
@@ -1172,6 +1225,24 @@ impl<'scope> Run<'_, 'scope, '_> {
             let _ = keep.send(what());
         }
     }
+}
+
+/// The files that failed at first, to be fetched once more: each once, for
+/// all targets where it did (unless it was another version of it there).
+fn second_round(targets: &[Shared<'_>]) -> Vec<Work> {
+    let mut all = Vec::<Work>::new();
+    let mut place = HashMap::new();
+    for work in targets.iter().flat_map(Shared::second_round) {
+        let e = &work.entry;
+        match place.entry((e.id, e.size, e.mtime)) {
+            Entry::Vacant(v) => {
+                v.insert(all.len());
+                all.push(work);
+            }
+            Entry::Occupied(o) => all[*o.get()].add(&work),
+        }
+    }
+    all
 }
 
 /// Take a target out that got nowhere for `limit` while its writers were at
@@ -1699,6 +1770,8 @@ struct StreamLane<'a> {
     /// The target gets the file being received: its ID in the target's
     /// journal and where it continues.
     file: Option<(FileId, u64)>,
+    /// Whether that one failed before.
+    second: bool,
 }
 
 impl StreamLane<'_> {
@@ -1719,6 +1792,8 @@ impl StreamLane<'_> {
                 id: part.local,
                 ..work.entry.clone()
             },
+            remote: work.entry.id,
+            second: work.second,
             resume_at: part.resume_at,
         };
         // Before the writer can say anything about it.
@@ -1726,10 +1801,12 @@ impl StreamLane<'_> {
         progress.set_current(self.stream, Some(&work.entry.rel_path));
         progress.began(part.local, part.resume_at);
         self.file = Some((part.local, part.resume_at));
-        if !self
-            .lane
-            .push(self.target, part.local, WriteCmd::Open(file))
-        {
+        self.second = work.second;
+        let this = Try {
+            file: part.local,
+            second: work.second,
+        };
+        if !self.lane.push(self.target, this, WriteCmd::Open(file)) {
             progress.gave_back(part.local);
             self.let_go();
         }
@@ -1747,7 +1824,11 @@ impl StreamLane<'_> {
         }
         let skip = from.saturating_sub(at).min(len);
         let cmd = WriteCmd::Data(Arc::clone(block), skip as usize);
-        if !self.lane.push(self.target, local, cmd) {
+        let this = Try {
+            file: local,
+            second: self.second,
+        };
+        if !self.lane.push(self.target, this, cmd) {
             // It failed there, or the target leaves: then the writer keeps
             // what is durable.
             self.lane.push_now(WriteCmd::GiveBack(None));

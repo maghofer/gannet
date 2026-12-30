@@ -528,6 +528,12 @@ fn report(s: &JobStatus) -> ExitCode {
                 println!("WARNING {}: {}", f.path, f.reason);
             }
             and_more(s, s.incomplete_sequences, s.missing_frames.len());
+            for f in &s.second_try {
+                println!(
+                    "SECOND TRY {}: copied, but failed at first: {}",
+                    f.path, f.reason
+                );
+            }
             for f in &s.flagged {
                 println!("FLAGGED {}: {}", f.path, f.reason);
             }
