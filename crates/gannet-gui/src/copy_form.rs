@@ -227,7 +227,13 @@ pub struct Defaults {
     /// Existing-files policy, by name (`skip-identical`, `rename`…).
     pub on_conflict: String,
     pub compare_hash: bool,
+    /// On unless turned off. Up to 0.10.6 it was off at first and saved as
+    /// `keep_created` along with any other option, so an `off` there is not
+    /// somebody's choice: that name is not read any more.
+    #[serde(rename = "created")]
     pub keep_created: bool,
+    /// As `keep_created`; its old name was `keep_attributes`.
+    #[serde(rename = "attributes")]
     pub keep_attributes: bool,
     pub verify: bool,
     pub no_auto_resume: bool,
@@ -243,8 +249,8 @@ impl Default for Defaults {
         Self {
             on_conflict: ConflictPolicy::SkipIdentical.name().to_owned(),
             compare_hash: false,
-            keep_created: false,
-            keep_attributes: false,
+            keep_created: true,
+            keep_attributes: true,
             verify: false,
             no_auto_resume: false,
             save_checksums: false,

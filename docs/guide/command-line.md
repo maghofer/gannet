@@ -87,8 +87,8 @@ A folder arrives under its own name. Running the same copy again resumes it.
 | `--on-conflict POLICY` | **If files exist** | `skip-identical` (default), `overwrite`, `skip`, `rename` or `ask`. [What they mean.](copying.md#if-files-exist) |
 | `--compare-hash` | **Compare by contents** | Compare existing files by their contents |
 | `--save-checksums` | **Save checksums** | Save a [checksum list](checksums.md) |
-| `--keep-created` | **Keep created time** | Copy creation times, on Windows targets |
-| `--keep-attributes` | **Keep attributes** | Copy attributes or permissions |
+| `--keep-created` | **Keep created time** | Copy creation times, on Windows targets. Off without this option, unlike in the window. |
+| `--keep-attributes` | **Keep attributes** | Copy attributes or permissions. Off without this option, unlike in the window. |
 | `--no-auto-resume` | **Auto-resume** off | Don't continue by itself after a restart or a lost connection |
 | `--streams N` | | Use this many connections. gannet picks a number if you leave this out. |
 | `--detach` | | Print the job's ID and return at once |

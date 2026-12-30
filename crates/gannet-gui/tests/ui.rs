@@ -1585,7 +1585,7 @@ async fn new_copy_submits_what_gannet_copy_would(cx: &mut TestAppContext) {
     click(cx, handle, &format!("opt-checksums-{draft}"));
     cx.read(|cx| {
         let v = form.read(cx).values();
-        assert!(v.no_auto_resume && v.verify && v.keep_created && !v.keep_attributes);
+        assert!(v.no_auto_resume && v.verify && !v.keep_created && v.keep_attributes);
         assert!(v.save_checksums);
     });
     // If files exist: Rename, one click on the card.
@@ -1620,7 +1620,7 @@ async fn new_copy_submits_what_gannet_copy_would(cx: &mut TestAppContext) {
         "1M",
         "--older-than",
         "2026-12-01",
-        "--keep-created",
+        "--keep-attributes",
         "--verify",
         "--no-auto-resume",
         "--save-checksums",
@@ -1765,9 +1765,15 @@ async fn files_dropped_on_the_window_become_one_local_job(cx: &mut TestAppContex
     click(cx, handle, "new-copy-start");
     pump(cx, &view, |_| !agent.submitted.lock().unwrap().is_empty());
     settle(cx);
-    let expected = gannet_cli::parse_copy(["gannet", "copy", a, b, "--dest", dest])
-        .unwrap()
-        .requests();
+    // The window keeps created times and attributes unless told not to.
+    let kept = ["--keep-created", "--keep-attributes"];
+    let expected = gannet_cli::parse_copy(
+        ["gannet", "copy", a, b, "--dest", dest]
+            .into_iter()
+            .chain(kept),
+    )
+    .unwrap()
+    .requests();
     assert_eq!(
         agent.submitted.lock().unwrap().as_slice(),
         expected.as_slice()

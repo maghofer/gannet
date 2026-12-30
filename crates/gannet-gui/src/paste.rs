@@ -31,7 +31,7 @@ pub fn spec(
     paths: &[PathBuf],
     cut: bool,
     dest: &Path,
-    defaults: Option<&Defaults>,
+    defaults: &Defaults,
 ) -> Result<CopySpec, String> {
     let mut form = FormValues {
         local: true,
@@ -41,9 +41,7 @@ pub fn spec(
             .collect(),
         ..FormValues::default()
     };
-    if let Some(defaults) = defaults {
-        defaults.apply(&mut form);
-    }
+    defaults.apply(&mut form);
     form.on_conflict = gannet_api::copy::ConflictPolicy::Ask;
     form.move_sources = cut;
     // As in the window: originals go only once the copies were read back.
@@ -165,8 +163,10 @@ mod here {
         {
             return Err("gannet's agent isn't running. Open gannet to start it.".into());
         }
-        let defaults = Prefs::load(prefs::default_path()).defaults;
-        let spec = spec(&paths, files.cut, dest, defaults.as_ref())?;
+        let defaults = Prefs::load(prefs::default_path())
+            .defaults
+            .unwrap_or_default();
+        let spec = spec(&paths, files.cut, dest, &defaults)?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -434,11 +434,12 @@ mod tests {
     #[test]
     fn a_paste_never_replaces_a_file_without_asking() {
         let files = paths(&["a.mov", "reel 1"]);
-        let plain = spec(&files, false, &target(), None).unwrap();
+        let plain = spec(&files, false, &target(), &Defaults::default()).unwrap();
         assert_eq!(plain.local_sources, files);
         assert_eq!(plain.dest, target());
         assert_eq!(plain.on_conflict, ConflictPolicy::Ask);
         assert!(!plain.move_sources && !plain.verify);
+        assert!(plain.keep_created && plain.keep_attributes);
 
         // Not even if new transfers are set to; the rest is as set.
         let defaults = Defaults {
@@ -446,14 +447,14 @@ mod tests {
             save_checksums: true,
             ..Defaults::default()
         };
-        let set = spec(&files, false, &target(), Some(&defaults)).unwrap();
+        let set = spec(&files, false, &target(), &defaults).unwrap();
         assert_eq!(set.on_conflict, ConflictPolicy::Ask);
         assert!(set.save_checksums);
     }
 
     #[test]
     fn cut_files_are_moved_after_reading_the_copies_back() {
-        let cut = spec(&paths(&["a.mov"]), true, &target(), None).unwrap();
+        let cut = spec(&paths(&["a.mov"]), true, &target(), &Defaults::default()).unwrap();
         assert!(cut.move_sources && cut.verify);
     }
 

@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::conflict::{Compare, ConflictPolicy};
-use crate::destfs::DestFs;
+use crate::destfs::{DestFs, Unkept};
 use crate::filter::Filter;
 use crate::frames::{GapFinder, MissingFrames};
 use crate::hash::Digest;
@@ -515,6 +515,8 @@ pub struct ReceiveReport {
     /// Files read back from disk and checked before commit
     /// ([`ReceiveConfig::read_back`]).
     pub read_back: u64,
+    /// Files whose creation time or attributes the destination did not take.
+    pub unkept: Option<Unkept>,
 }
 
 /// What to pull: a sender address and an exported root.

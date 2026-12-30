@@ -386,6 +386,7 @@ impl<J: Journal, F: DestFs> Run<'_, J, F> {
         report.issues = end.issues.clone();
         report.missing_frames = end.missing_frames.clone();
         report.empty_dirs_untold = end.empty_dirs_untold;
+        report.unkept = keeper.fs.take_unkept();
         Ok(report)
     }
 

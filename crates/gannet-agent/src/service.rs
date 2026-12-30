@@ -37,7 +37,7 @@ use gannet_api::v1::{
 use gannet_core::auth::LocalKey;
 use gannet_core::checksums::check::CheckError;
 use gannet_core::conflict::{Compare, ConflictPolicy};
-use gannet_core::destfs::StdFs;
+use gannet_core::destfs::{StdFs, Unkept};
 use gannet_core::filter::{Filter, FrameRange, Glob};
 use gannet_core::journal::SqliteJournal;
 use gannet_core::proto::CopyEnd;
@@ -698,6 +698,20 @@ fn nothing_delivered(r: &ReceiveReport) -> Option<String> {
     })
 }
 
+/// What the log says of files that are there without their creation time or
+/// attributes.
+fn unkept_line(u: &Unkept) -> String {
+    let which = match u.files {
+        1 => u.path.clone(),
+        n => format!("{} files, such as {}", thousands(n), u.path),
+    };
+    format!(
+        "The target did not take the created time or attributes of {which}: {}. \
+         What is in the files is not affected",
+        u.why
+    )
+}
+
 /// Most files named in the log that failed once.
 const TOLD: usize = 30;
 
@@ -772,6 +786,9 @@ impl Job {
                         "The other PC has an older gannet, which does not tell about empty \
                          folders. If there are any, they were not copied",
                     );
+                }
+                if let Some(u) = &r.unkept {
+                    self.note("warn", unkept_line(u));
                 }
                 let moved = lock(&self.moved).clone();
                 if let Some(m) = moved {

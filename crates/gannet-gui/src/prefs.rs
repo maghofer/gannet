@@ -347,6 +347,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Up to 0.10.6 these two were off at first, and written with any other
+    /// default.
+    #[test]
+    fn created_times_and_attributes_are_kept_unless_turned_off_now() {
+        let old = Prefs::parse(
+            "defaults = {\"on_conflict\":\"rename\",\"keep_created\":false,\
+             \"keep_attributes\":false,\"verify\":true}\n",
+        );
+        let mut d = old.defaults.clone().unwrap();
+        assert!(d.keep_created && d.keep_attributes);
+        assert!(d.verify && d.on_conflict == "rename", "the rest is as set");
+        d.keep_attributes = false;
+        let off = Prefs {
+            defaults: Some(d),
+            ..Prefs::default()
+        };
+        assert_eq!(Prefs::parse(&off.text()), off, "turned off stays off");
+    }
+
     #[test]
     fn the_accent_chosen_is_kept_and_ice_is_the_default() {
         use crate::palette::Accent;
