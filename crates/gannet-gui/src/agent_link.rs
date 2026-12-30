@@ -75,6 +75,8 @@ pub enum Command {
     StopOutbound(u64),
     /// Pause a running or queued job.
     Pause(u64),
+    /// Let queued jobs start before the others that wait.
+    StartNext(Vec<u64>),
     /// Run an ended job again; the new job's ID goes back on the channel.
     Resume(u64, oneshot::Sender<SubmitResult>),
     /// Run ended targets of one copy again, together.
@@ -247,6 +249,12 @@ impl AgentLink {
     /// the snapshot.
     pub fn pause(&self, id: u64) {
         let _ = self.commands.send(Command::Pause(id));
+    }
+
+    /// Ask the agent to let the queued jobs `ids`, those of one copy, start
+    /// before the others that wait; the result shows in the snapshot.
+    pub fn start_next(&self, ids: Vec<u64>) {
+        let _ = self.commands.send(Command::StartNext(ids));
     }
 
     /// Ask the agent to run ended job `id` again. The channel gets the new
@@ -795,6 +803,16 @@ async fn serve(
                     drop(s);
                     tick.reset_immediately();
                 }
+                Command::StartNext(ids) => {
+                    let mut c = client.clone();
+                    let result = c.start_next(JobRefs { ids }).await;
+                    let mut s = lock(snapshot);
+                    s.error = (result.err())
+                        .map(|e| format!("Couldn't start it next: {}", e.message()));
+                    s.revision += 1;
+                    drop(s);
+                    tick.reset_immediately();
+                }
                 Command::Resolve(request, reply) => {
                     let mut c = client.clone();
                     let answer =
@@ -1176,6 +1194,11 @@ fn drain(
             Command::Pause(id) => {
                 let mut s = lock(snapshot);
                 s.error = Some(format!("Couldn't pause job {id}: {why}"));
+                s.revision += 1;
+            }
+            Command::StartNext(_) => {
+                let mut s = lock(snapshot);
+                s.error = Some(format!("Couldn't start it next: {why}"));
                 s.revision += 1;
             }
             Command::Files(_, reply) => {

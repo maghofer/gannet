@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use gannet_api::text::{duration, human_bytes, thousands};
+use gannet_api::text::{in_line, ordinal};
 use gannet_api::v1::{
     AgentInfo, CheckResult, DeviceList, DropList, FailedFile, JobState, JobStatus, PairingList,
     PreviewPage, TrustedList,
@@ -339,7 +340,7 @@ pub enum RowStatus {
     Cancelled,
     /// Cut off by an agent stop; running the copy again resumes it.
     Interrupted,
-    /// Waiting for another copy to the same disk.
+    /// Waiting for another copy that uses the same disk.
     Queued,
     /// Stopped by Pause; Resume goes on.
     Paused,
@@ -431,6 +432,15 @@ pub fn status_of_all(targets: &[RowStatus]) -> RowStatus {
     } else {
         Done
     }
+}
+
+/// "Queued, 2nd": a queued job's place, for a narrow column.
+pub fn queued_word(job: &JobStatus) -> Option<String> {
+    let place = job.queue_place.as_ref()?;
+    Some(match place.ahead {
+        0 => "Queued, next".to_owned(),
+        n => format!("Queued, {}", ordinal(n.saturating_add(1))),
+    })
 }
 
 /// Whether the user said not to wait for this target of a move.
@@ -577,9 +587,11 @@ impl JobRow {
             RowStatus::Running if checked.is_some() && !known => "Reading the list…".to_owned(),
             RowStatus::Cancelled if checked.is_some() => "Cancelled, with no result".to_owned(),
             RowStatus::Interrupted if checked.is_some() => "Interrupted, with no result".to_owned(),
-            RowStatus::Queued => match disk_of(&job.dest) {
-                Some(disk) => format!("Waiting for {disk}"),
-                None => "Waiting for the copy to the same disk".to_owned(),
+            RowStatus::Queued => match (&job.queue_place, disk_of(&job.dest)) {
+                (Some(place), _) => in_line(place),
+                // An agent that does not tell.
+                (None, Some(disk)) => format!("Waiting for {disk}"),
+                (None, None) => "Waiting for the copy to the same disk".to_owned(),
             },
             RowStatus::Running | RowStatus::Cancelling if !known => "Listing files…".to_owned(),
             RowStatus::Waiting => {
@@ -2367,6 +2379,14 @@ mod tests {
         assert!(queued.running && !queued.resumable);
         assert_eq!(queued.progress, r"Waiting for F:\");
         assert_eq!(queued.speed, "");
+        let mut second = job(3, JobState::Queued, 0, 0);
+        assert_eq!(queued_word(&second), None);
+        second.queue_place = Some(gannet_api::v1::QueuePlace {
+            disk: r"E:\".into(),
+            ahead: 1,
+        });
+        assert_eq!(JobRow::new(&second, false).progress, r"2nd in line for E:\");
+        assert_eq!(queued_word(&second).as_deref(), Some("Queued, 2nd"));
         let paused = JobRow::new(&job(3, JobState::Paused, 1_000, 1000), false);
         assert_eq!(paused.state, "Paused");
         assert!(!paused.running && paused.resumable);
