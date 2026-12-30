@@ -16,6 +16,7 @@ pub mod args;
 pub mod autostart;
 pub mod check_dialog;
 pub mod checksums_dialog;
+pub mod compare_dialog;
 pub mod copy_form;
 pub mod drafts;
 #[cfg(windows)]

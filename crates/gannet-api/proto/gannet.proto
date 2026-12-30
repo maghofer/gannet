@@ -51,6 +51,10 @@ service Agent {
   // file. It can be cancelled but not paused; ResumeJob does it again from
   // the start.
   rpc CheckFiles(CheckFilesRequest) returns (JobRef);
+  // Compare a folder with a copy of it, as a job like the one of CheckFiles:
+  // each file is read from both and hashed; nothing is ever changed. The
+  // job's `check` has `original` set.
+  rpc CompareFolders(CompareFoldersRequest) returns (JobRef);
   // Decide conflicts an ended job listed (policy ASK) and run the same copy
   // again with those decisions. Returns the new job.
   rpc ResolveConflicts(ResolveConflictsRequest) returns (JobRef);
@@ -1006,8 +1010,8 @@ message JobStatus {
   // Empty folders of the source that are at the destination now.
   uint64 empty_folders = 38;
   // Set for a check of files (CheckFiles) and not for copies: what came out
-  // so far, or in all once it is done. `source` is the list, `dest` the
-  // folder; `failed` names the first files with a problem.
+  // so far, or in all once it is done. `source` is the list (or the folder
+  // with the originals), `dest` the folder; `failed` names the first files with a problem.
   CheckResult check = 39;
   // The first of the `sender_skipped` entries by name, with why (for showing
   // only). None if the sending PC has a gannet too old to name them; the
@@ -1072,7 +1076,8 @@ message ChecksumList {
 }
 
 // Only if `changed`, `missing`, `unreadable` and `not_checked` are all 0
-// and the job is done, the files are what the list says.
+// and the job is done, the files are what the list says, or the same as the
+// originals.
 message CheckResult {
   // The checksum list, and the folder its files are looked for in.
   string manifest = 1;
@@ -1092,6 +1097,19 @@ message CheckResult {
   // the others); with `unlisted_more`, not all of them were counted.
   uint64 unlisted = 9;
   bool unlisted_more = 10;
+  // Of CompareFolders, else empty: the folder with the originals. There is no
+  // `manifest` then, `folder` is the copy, and what is said above about the
+  // list goes for the originals: `changed` files have other contents than
+  // theirs, `missing` ones are not in the copy, `not_checked` ones are links
+  // and the like, and `unlisted` ones are only in the copy.
+  string original = 11;
+}
+
+message CompareFoldersRequest {
+  // Two different folders, neither inside the other, by their full paths on
+  // the agent's machine.
+  string original = 1;
+  string copy = 2;
 }
 
 message PlanCheckRequest {

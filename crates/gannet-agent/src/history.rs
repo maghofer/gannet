@@ -257,14 +257,17 @@ fn past_job(jobs_dir: &Path, key: String) -> Option<PastJob> {
                 started_unix: start.started_unix,
                 error: match start.check {
                     None => "the agent stopped during this copy; run it again to resume",
+                    Some(ref c) if c.is_comparison() => {
+                        "the agent stopped during this comparison; compare again from the start"
+                    }
                     Some(_) => "the agent stopped during this check; check again from the start",
                 }
                 .into(),
                 check: start.check.map(|c| {
-                    let (manifest, folder) = (c.manifest, c.folder);
                     CheckNote {
-                        manifest,
-                        folder,
+                        manifest: c.manifest,
+                        folder: c.folder,
+                        original: c.original,
                         ..Default::default()
                     }
                     .into()

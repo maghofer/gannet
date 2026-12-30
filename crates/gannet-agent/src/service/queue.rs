@@ -32,7 +32,7 @@ impl Queue {
     /// Take out what can start, with `taken` being the disks in use.
     fn next(&mut self, taken: HashSet<String>) -> Vec<Waiting> {
         self.0.retain(|w| !w.jobs.is_empty());
-        let disks = |w: &Waiting| w.jobs.iter().filter_map(|j| j.disk.clone()).collect();
+        let disks = |w: &Waiting| w.jobs.iter().flat_map(|j| j.disks.clone()).collect();
         let mut free = can_start(self.0.iter().map(disks), taken).into_iter();
         self.0
             .extract_if(.., |_| free.next().unwrap_or(false))
@@ -69,12 +69,12 @@ impl Inner {
         });
         let start = self.next(&mut queue);
         if let Some(first) = jobs.first().filter(|j| j.is_queued()) {
-            let disks: Vec<_> = jobs.iter().filter_map(|j| j.disk.as_ref()).collect();
+            let disks: Vec<_> = jobs.iter().flat_map(|j| &j.disks).collect();
             let check = lock(&self.jobs).values().any(|j| {
                 j.id < first.id
                     && j.check.is_some()
                     && j.is_running()
-                    && j.disk.as_ref().is_some_and(|d| disks.contains(&d))
+                    && j.disks.iter().any(|d| disks.contains(&d))
             });
             let what = match check {
                 false => "the copy to the same disk",
@@ -98,7 +98,7 @@ impl Inner {
         let taken = lock(&self.jobs)
             .values()
             .filter(|j| j.is_running() && !j.is_queued())
-            .filter_map(|j| j.disk.clone())
+            .flat_map(|j| j.disks.clone())
             .collect();
         let start = queue.next(taken);
         for j in start.iter().flat_map(|w| &w.jobs) {

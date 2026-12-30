@@ -431,7 +431,9 @@ pub(super) fn progress(card: &Card, on_accent: Option<Hsla>, cx: &App) -> AnyEle
             let word = match status {
                 _ if !card.targets.is_empty() => &super::targets::word(&card.targets, row),
                 _ if card.is_left_out() => "Left out",
-                RowStatus::Running if card.is_check() => "Reading the list…",
+                RowStatus::Running if card.is_check() && !card.is_comparison() => {
+                    "Reading the list…"
+                }
                 RowStatus::Running if card.job.is_some() => "Listing files…",
                 RowStatus::NeedsDecision if card.offer.is_none() => "Needs a decision",
                 RowStatus::Done if card.job.is_some() && !card.is_check() => "Verified",

@@ -24,8 +24,8 @@ use gannet_api::v1::{
     SubmitJobRequest, UpdateSettingsResponse, Visibility,
 };
 use gannet_api::v1::{
-    CheckFilesRequest, CheckPlan, ChecksumsPlan, PlanCheckRequest, PlanChecksumsRequest,
-    SaveChecksumsRequest, SaveChecksumsUpdate,
+    CheckFilesRequest, CheckPlan, ChecksumsPlan, CompareFoldersRequest, PlanCheckRequest,
+    PlanChecksumsRequest, SaveChecksumsRequest, SaveChecksumsUpdate,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::StreamExt;
@@ -102,6 +102,8 @@ pub enum Command {
     PlanCheck(PlanCheckRequest, oneshot::Sender<Result<CheckPlan, String>>),
     /// Start a check.
     CheckFiles(CheckFilesRequest, oneshot::Sender<SubmitResult>),
+    /// Start comparing two folders.
+    CompareFolders(CompareFoldersRequest, oneshot::Sender<SubmitResult>),
     PlanChecksums(
         PlanChecksumsRequest,
         oneshot::Sender<Result<ChecksumsPlan, String>>,
@@ -513,6 +515,21 @@ impl AgentLink {
         let (tx, rx) = oneshot::channel();
         if let Err(mpsc::error::SendError(Command::CheckFiles(_, tx))) =
             self.commands.send(Command::CheckFiles(request, tx))
+        {
+            let _ = tx.send(Err(LINK_ENDED.into()));
+        }
+        rx
+    }
+
+    /// Start comparing a folder with a copy of it. The channel gets the new
+    /// job's ID or an error.
+    pub fn compare_folders(
+        &self,
+        request: CompareFoldersRequest,
+    ) -> oneshot::Receiver<SubmitResult> {
+        let (tx, rx) = oneshot::channel();
+        if let Err(mpsc::error::SendError(Command::CompareFolders(_, tx))) =
+            self.commands.send(Command::CompareFolders(request, tx))
         {
             let _ = tx.send(Err(LINK_ENDED.into()));
         }
@@ -1058,6 +1075,14 @@ async fn serve(
                         let _ = reply.send(check_answer(answer).map(|job| job.id));
                     });
                 }
+                Command::CompareFolders(request, reply) => {
+                    let mut c = client.clone();
+                    tokio::spawn(async move {
+                        let answer =
+                            tokio::time::timeout(SUBMIT_TIMEOUT, c.compare_folders(request)).await;
+                        let _ = reply.send(check_answer(answer).map(|job| job.id));
+                    });
+                }
                 Command::PlanChecksums(request, reply) => {
                     let mut c = client.clone();
                     tokio::spawn(async move {
@@ -1164,6 +1189,7 @@ fn drain(
                 let _ = reply.send(Err(why.to_owned()));
             }
             Command::CheckFiles(_, reply)
+            | Command::CompareFolders(_, reply)
             | Command::Submit(_, reply)
             | Command::Resolve(_, reply)
             | Command::ResumeTogether(_, reply)
