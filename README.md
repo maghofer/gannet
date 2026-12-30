@@ -59,8 +59,8 @@ ended, including copies from or to another PC.
 - **It does not replace a backup program.** It keeps no versions and no history of your
   files.
 - **It does not clone disks.** File contents and modification times are always copied,
-  creation times and basic attributes if you ask. Access control lists, symbolic links
-  and the times of folders are not.
+  creation times and basic attributes where the target can store them. Access control
+  lists, symbolic links and the times of folders are not.
 - **No phone app**, so if you mainly send photos from your phone, LocalSend is the better
   choice.
 

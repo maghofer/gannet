@@ -63,6 +63,23 @@ pub trait DestFs {
             .iter()
             .try_for_each(|(path, mtime, meta)| self.set_meta(path, *mtime, meta))
     }
+    /// The files whose creation time or attributes the destination did not
+    /// take since this was last asked, if any.
+    fn take_unkept(&mut self) -> Option<Unkept> {
+        None
+    }
+}
+
+/// Files that are in place without the creation time or the attributes they
+/// should have: not every file system or share takes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unkept {
+    /// How many.
+    pub files: u64,
+    /// One of them.
+    pub path: String,
+    /// Why it was not possible there.
+    pub why: String,
 }
 
 /// Whether `e` says that the disk (or the user's share of it) is full.
@@ -201,6 +218,23 @@ fn apply_attributes(p: &std::path::Path, meta: &FileMeta) -> io::Result<()> {
     Ok(())
 }
 
+/// Run `f`, which replaces or removes the file at `p`. Windows refuses that
+/// for a read-only file (local disks get around it, shares do not), as an
+/// earlier copy that kept attributes may have left it.
+fn even_if_readonly(p: &std::path::Path, f: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    let refused = match f() {
+        Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => e,
+        r => return r,
+    };
+    if !std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().readonly()) {
+        return Err(refused);
+    }
+    set_readonly(p, false)?;
+    f().inspect_err(|_| {
+        let _ = set_readonly(p, true);
+    })
+}
+
 #[allow(dead_code)]
 fn set_readonly(p: &std::path::Path, readonly: bool) -> io::Result<()> {
     let mut perms = std::fs::metadata(p)?.permissions();
@@ -217,12 +251,16 @@ fn set_readonly(p: &std::path::Path, readonly: bool) -> io::Result<()> {
 #[derive(Debug, Clone)]
 pub struct StdFs {
     root: std::path::PathBuf,
+    unkept: std::sync::Arc<std::sync::Mutex<Option<Unkept>>>,
 }
 
 impl StdFs {
     /// Destination rooted at `root`.
     pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            unkept: Default::default(),
+        }
     }
 
     fn path(&self, rel: &str) -> std::path::PathBuf {
@@ -291,11 +329,12 @@ impl DestFs for StdFs {
     }
 
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
-        std::fs::rename(self.path(from), self.path(to))
+        self.rename_at(from, to)
     }
 
     fn remove(&mut self, path: &str) -> io::Result<()> {
-        match std::fs::remove_file(self.path(path)) {
+        let p = self.path(path);
+        match even_if_readonly(&p, || std::fs::remove_file(&p)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             r => r,
         }
@@ -353,33 +392,113 @@ impl DestFs for StdFs {
 
     fn rename_all(&mut self, pairs: &[(String, String)]) -> io::Result<()> {
         let me = &*self;
-        side_by_side(pairs, |(from, to)| {
-            std::fs::rename(me.path(from), me.path(to))
-        })
+        side_by_side(pairs, |(from, to)| me.rename_at(from, to))
     }
 
     fn set_meta_all(&mut self, items: &[(String, UnixNanos, FileMeta)]) -> io::Result<()> {
         let me = &*self;
         side_by_side(items, |(path, mtime, meta)| me.meta_at(path, *mtime, meta))
     }
+
+    fn take_unkept(&mut self) -> Option<Unkept> {
+        self.unkept().take()
+    }
 }
 
 impl StdFs {
+    fn unkept(&self) -> std::sync::MutexGuard<'_, Option<Unkept>> {
+        self.unkept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The file is whole and in place, so a destination that does not take
+    /// its creation time or attributes is no reason to end the copy: note
+    /// it, and go on. One that is gone or full is.
+    fn or_unkept(&self, path: &str, set: io::Result<()>) -> io::Result<()> {
+        let Err(e) = set else { return Ok(()) };
+        if is_gone(&e) || is_full(&e) || e.kind() == io::ErrorKind::NotFound {
+            return Err(e);
+        }
+        let mut unkept = self.unkept();
+        match &mut *unkept {
+            Some(u) => u.files += 1,
+            None => {
+                *unkept = Some(Unkept {
+                    files: 1,
+                    path: path.to_owned(),
+                    why: e.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn rename_at(&self, from: &str, to: &str) -> io::Result<()> {
+        let (from, to) = (self.path(from), self.path(to));
+        even_if_readonly(&to, || std::fs::rename(&from, &to))
+    }
+
     fn meta_at(&self, path: &str, mtime: UnixNanos, meta: &FileMeta) -> io::Result<()> {
         let p = self.path(path);
-        let times = std::fs::FileTimes::new().set_modified(to_system_time(mtime));
-        // Only Windows can set a creation time; elsewhere it is dropped.
-        #[cfg(windows)]
-        let times = match meta.created {
-            Some(c) => {
-                use std::os::windows::fs::FileTimesExt;
-                times.set_created(to_system_time(c))
-            }
-            None => times,
-        };
         // Opened only to change times, so it works on a file an earlier
         // attempt already made read-only.
-        open_for_times(&p)?.set_times(times)?;
-        apply_attributes(&p, meta)
+        let file = open_for_times(&p)?;
+        file.set_times(std::fs::FileTimes::new().set_modified(to_system_time(mtime)))?;
+        // Only Windows can set a creation time; elsewhere it is dropped.
+        #[cfg(windows)]
+        let created = meta.created.map_or(Ok(()), |c| {
+            use std::os::windows::fs::FileTimesExt;
+            file.set_times(std::fs::FileTimes::new().set_created(to_system_time(c)))
+        });
+        #[cfg(not(windows))]
+        let created = Ok(());
+        // Closed first: attributes are set by name.
+        drop(file);
+        self.or_unkept(path, created.and(apply_attributes(&p, meta)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_target_that_takes_no_attributes_does_not_end_the_copy() {
+        use io::ErrorKind as K;
+        let mut fs = StdFs::new("unused");
+        fs.or_unkept("fine.mov", Ok(())).unwrap();
+        assert_eq!(fs.take_unkept(), None);
+        for (path, kind) in [("a.mov", K::PermissionDenied), ("b.mov", K::Unsupported)] {
+            fs.or_unkept(path, Err(kind.into())).unwrap();
+        }
+        let told = fs.take_unkept().unwrap();
+        assert_eq!((told.files, told.path.as_str()), (2, "a.mov"));
+        assert_eq!(fs.take_unkept(), None, "told once");
+        // These say more than that: the disk or the file is gone, or full.
+        for kind in [K::NotFound, K::NetworkDown, K::StorageFull] {
+            assert!(fs.or_unkept("c.mov", Err(kind.into())).is_err());
+        }
+        assert_eq!(fs.take_unkept(), None);
+    }
+
+    /// What an earlier copy that kept attributes left there.
+    #[test]
+    fn read_only_files_are_replaced_and_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut fs = StdFs::new(tmp.path());
+        let readonly = FileMeta {
+            attrs: Some(gannet_sys::meta::ATTR_READONLY),
+            ..Default::default()
+        };
+        std::fs::write(tmp.path().join("a"), "old").unwrap();
+        fs.set_meta("a", 0, &readonly).unwrap();
+        std::fs::write(tmp.path().join("a.partial"), "new").unwrap();
+        fs.rename("a.partial", "a").unwrap();
+        assert_eq!(std::fs::read(tmp.path().join("a")).unwrap(), b"new");
+        fs.set_meta("a", 0, &readonly).unwrap();
+        fs.remove("a").unwrap();
+        assert!(!fs.exists("a").unwrap());
+        assert_eq!(fs.take_unkept(), None);
     }
 }

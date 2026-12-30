@@ -832,12 +832,19 @@ fn a_slow_target_is_said_to_set_the_pace() {
     assert_eq!(b.files(), src.files);
 }
 
-/// How long 16 KB or less take where it is slow: the file takes at least 5 s.
+/// How long 16 KB or less take where it is slow: the file takes at least 10 s,
+/// and what limits the speed is known after about 3.
 const SLOW_STEP: Duration = Duration::from_millis(8);
-const SLOW_FILE: [(&str, usize); 1] = [("a.mov", 10_000_000)];
+const SLOW_FILE: [(&str, usize); 1] = [("a.mov", 20_000_000)];
 
 /// What is said first to limit the speed; the copy is stopped then.
 fn limit_of(src: &Source, target: &mut Folder) -> Option<Limit> {
+    // No resume points: each flushes the file, and on a busy disk that alone
+    // makes the target as slow as what is slow here.
+    let cfg = ReceiveConfig {
+        checkpoint_every: u64::MAX,
+        ..config()
+    };
     let (progress, done) = (Arc::clone(target.progress()), AtomicBool::new(false));
     std::thread::scope(|s| {
         let told = s.spawn(|| {
@@ -850,7 +857,7 @@ fn limit_of(src: &Source, target: &mut Folder) -> Option<Limit> {
             }
             None
         });
-        let _ = run(src, &mut [target], &config());
+        let _ = run(src, &mut [target], &cfg);
         done.store(true, Ordering::Relaxed);
         told.join().unwrap()
     })
