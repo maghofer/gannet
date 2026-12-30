@@ -43,7 +43,8 @@ changed there is your choice under [If files exist](copying.md#if-files-exist).
 
 A file that can't be copied or doesn't pass the check doesn't stop the others. When the
 copy has ended, **Details** names each failed file with the reason, such as "hash
-mismatch".
+mismatch". If more than 8 failed, it says how many failed for which reason, and **Show in
+Files** lists them all.
 
 - **Retry failed** copies only these files again. In the terminal, it is
   `gannet resume ID`.
@@ -56,6 +57,8 @@ mismatch".
   runs out of the top, and **peak** says how fast it was.
 - **Files.** Each file on its way has a bar. With **Read back** on, the bar turns green
   while the file is read again. **Needs a look** shows only files with a problem.
+- **Details.** What needs a decision comes first. Below it are the result and, beside it,
+  the options the transfer was started with.
 - **Log.** Says when each file was in place and how long it took. It groups the frames of
   a sequence by the thousand, and other files after the first 30. Files that took 5
   seconds or more always have a line of their own.
@@ -66,8 +69,8 @@ A transfer to [several targets](copying.md#several-targets) is one row, such as 
 targets, 1 failed". It says **Verified** only once all targets are.
 
 The lower part lists the targets, each with its progress, speed, time and free space, and
-its own **Pause**, **Cancel** and **Resume**. Click a target to see its files, log and
-options.
+its own **Pause**, **Cancel** and **Resume**. Click a target to see its files, details
+and log.
 
 The buttons above the table are about all targets together. **Open folder** opens the
 selected one.
