@@ -46,10 +46,14 @@ use crate::scan::{PathProblem, validate_rel_dir, validate_rel_path};
 /// fetches) and [`Msg::EmptyDirs`]; version 11 adds [`Msg::Issues`] (what
 /// the scan left out, by name); version 12 adds [`Msg::MissingFrames`];
 /// version 13 adds [`Msg::CopyEnded`] (how a copy ended, for the sender);
-/// version 14 adds [`Msg::Encryption`] (see [`crate::secure`]).
-/// Everything else is unchanged, so protocol 2 to 13 peers still work except
+/// version 14 adds [`Msg::Encryption`] (see [`crate::secure`]); version 15
+/// adds [`Msg::SourceWait`] (whether the source is what slows a copy down).
+/// Everything else is unchanged, so protocol 2 to 14 peers still work except
 /// for those features.
-pub const PROTO_VERSION: u32 = 14;
+pub const PROTO_VERSION: u32 = 15;
+/// First protocol version whose senders say how long they wait for the
+/// source.
+pub const SOURCE_WAIT_VERSION: u32 = 15;
 /// First protocol version that can encrypt a connection.
 pub const ENCRYPTION_VERSION: u32 = 14;
 /// First protocol version whose receivers say how a copy ended.
@@ -583,6 +587,14 @@ pub enum Msg {
         /// From the receiver: it does. From the sender: TLS starts now.
         on: bool,
     },
+    /// Sender → receiver (protocol 15), about every second while it serves
+    /// reads: how long this stream had nothing to send because the source
+    /// was still being read, since the last time it said so. Only for
+    /// showing what limits the speed.
+    SourceWait {
+        /// Microseconds.
+        us: u64,
+    },
 }
 
 /// How a copy ended, as its receiver tells the sender.
@@ -965,6 +977,7 @@ mod tests {
                 sequences: 2,
                 frames: 9,
             },
+            Msg::SourceWait { us: 750_000 },
             Msg::HashFile { req: 3, file: 7 },
             Msg::FileHash {
                 req: 3,

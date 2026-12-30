@@ -7,6 +7,7 @@ mod commit;
 #[cfg(test)]
 mod encrypted_tests;
 mod keep;
+mod limit;
 mod net;
 mod several;
 mod sink;
@@ -16,6 +17,7 @@ mod write;
 pub use commit::{
     FileOutcome, JobReport, Source, discard_unfinished, recover, run_job, transfer_file,
 };
+pub use limit::Limit;
 pub use net::{
     Activity, Amount, ConflictDetail, FinishedFile, MetaOptions, OnConnected, OnEnded, OnFinished,
     OnSetAside, Progress, ReceiveConfig, ReceiveReport, Remote, Target, TargetOptions, receive,

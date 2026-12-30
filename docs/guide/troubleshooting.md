@@ -78,6 +78,7 @@ work:
 
 | If one PC has | This is missing |
 | --- | --- |
+| 0.10.6 or older | Whether the source or the network [limits the speed](transfers.md#what-limits-the-speed). |
 | 0.8.0 or older | Encryption. A PC that has encryption on, which is the default, refuses the connection. Update the older PC, or turn [encryption](encryption.md) off on the newer one. |
 | 0.7.0 or older | The names of files that were left out (only their number is known), missing frames in what another PC sent, and whether a copy failed on the other PC. The connection is chosen by the speed of only one PC's network cards. |
 | 0.5.1 or older | Empty folders. Lists of a shared folder end after 5,000 files. |
@@ -87,6 +88,7 @@ work:
 | What you see | What it means |
 | --- | --- |
 | "This account may not use the agent" | The agent runs as another account. An administrator can [let yours in](settings.md#who-may-use-gannet). |
+| "limited by the source", "… network" or "… target" | That part of the copy is [the slow one](transfers.md#what-limits-the-speed). |
 | A target says it "sets the pace" | It is the slowest target, and the others wait for it. |
 | A file is still called `.partial` | It is not finished. [Resume](transfers.md#pause-cancel-and-delete) the transfer. |
 | A transfer stays **Queued** | It waits for another one that uses the same disk. **Start next** moves it up in [the queue](transfers.md#the-queue). |

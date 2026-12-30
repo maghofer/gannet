@@ -24,7 +24,7 @@ use gannet_api::v1::{
     GetAgentInfoRequest, GetSettingsRequest, JobRef, JobRefs, JobState, JobStatus,
     ListDevicesRequest, ListJobsRequest, ListPairingsRequest, ListTrustedRequest, PairTarget,
     Pairing, PairingAnswer, PairingList, PairingState, PeerDir, PeerDirRequest, PeerRef,
-    ResolveConflictsRequest, TrustedList,
+    ResolveConflictsRequest, SpeedLimit, TrustedList,
 };
 use gannet_api::v1::{
     CheckFilesRequest, CheckResult, CompareFoldersRequest, JobFile, JobFilesRequest,
@@ -316,8 +316,14 @@ fn progress_line(s: &JobStatus) -> String {
         });
     }
     let secs = (s.elapsed_ms as f64 / 1000.0).max(0.001);
+    let limit = match s.limited_by() {
+        SpeedLimit::Unspecified => "",
+        SpeedLimit::Source => "  limit: source",
+        SpeedLimit::Network => "  limit: network",
+        SpeedLimit::Target => "  limit: target",
+    };
     format!(
-        "{}/{} files  {} / {}  {}/s  {} streams",
+        "{}/{} files  {} / {}  {}/s  {} streams{limit}",
         s.files_done,
         s.files_total,
         human_bytes(s.bytes_done),
@@ -773,7 +779,7 @@ async fn watch(client: &mut AgentClient<Channel>, id: u64) -> anyhow::Result<Exi
         }
         let known = s.files_total > 0 || s.bytes_done > 0 || s.elapsed_ms >= 1000;
         if tty && s.state == JobState::Running as i32 && known {
-            eprint!("\r{:<70}", progress_line(&s));
+            eprint!("\r{:<79}", progress_line(&s));
             let _ = std::io::stderr().flush();
             drew = true;
         }
@@ -1991,6 +1997,18 @@ mod tests {
         };
         let line = progress_line(&s);
         assert!(line.contains("1.0 GB/s"), "{line}");
+    }
+
+    #[test]
+    fn progress_names_what_limits_the_speed() {
+        let mut s = JobStatus {
+            elapsed_ms: 1000,
+            streams: 2,
+            ..Default::default()
+        };
+        assert!(progress_line(&s).ends_with("2 streams"));
+        s.set_limited_by(SpeedLimit::Network);
+        assert!(progress_line(&s).ends_with("2 streams  limit: network"));
     }
 
     #[test]

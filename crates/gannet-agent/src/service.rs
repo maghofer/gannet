@@ -28,6 +28,7 @@ use gannet_api::v1::{
 };
 use gannet_api::v1::{
     CheckFilesRequest, CheckPlan, CompareFoldersRequest, CopyEnd as ApiCopyEnd, PlanCheckRequest,
+    SpeedLimit,
 };
 use gannet_api::v1::{
     ChecksumFormat, ChecksumsPlan, PlanChecksumsRequest, QuitRequest, QuitResponse,
@@ -41,7 +42,8 @@ use gannet_core::filter::{Filter, FrameRange, Glob};
 use gannet_core::journal::SqliteJournal;
 use gannet_core::proto::CopyEnd;
 use gannet_core::receiver::{
-    DirectSink, MetaOptions, OnFinished, OnSetAside, Progress, ReceiveConfig, ReceiveReport, Remote,
+    DirectSink, Limit, MetaOptions, OnFinished, OnSetAside, Progress, ReceiveConfig, ReceiveReport,
+    Remote,
 };
 use gannet_core::sender::{Sender, StopListening};
 use gannet_core::sources::{Several, Source};
@@ -958,6 +960,12 @@ impl Job {
             bytes_read_back: get(&p.bytes_read_back),
             streams: u32::try_from(get(&p.streams)).unwrap_or(u32::MAX),
             sets_pace: self.is_running() && p.sets_pace.load(Ordering::Relaxed),
+            limited_by: match p.limit().filter(|_| self.is_running()) {
+                None => SpeedLimit::Unspecified,
+                Some(Limit::Source) => SpeedLimit::Source,
+                Some(Limit::Network) => SpeedLimit::Network,
+                Some(Limit::Target) => SpeedLimit::Target,
+            } as i32,
             elapsed_ms: match self.ended_ms.load(Ordering::Relaxed) {
                 0 => self.elapsed_ms(),
                 ended => ended,

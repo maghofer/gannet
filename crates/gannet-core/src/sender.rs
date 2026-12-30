@@ -78,6 +78,9 @@ pub struct SenderConfig {
     /// Zero (the default) in real use.
     #[doc(hidden)]
     pub scan_delay: Duration,
+    /// Tests: pause before each read of a file, to simulate a slow disk.
+    #[doc(hidden)]
+    pub read_delay: Duration,
 }
 
 /// Answers requests to pair, usually by asking this PC's user.
@@ -208,6 +211,7 @@ impl Default for SenderConfig {
             drops: None,
             encrypt: false,
             scan_delay: Duration::ZERO,
+            read_delay: Duration::ZERO,
         }
     }
 }
@@ -732,6 +736,8 @@ impl Sender {
             hashes: VecDeque::new(),
             bufs: Vec::new(),
             chunk: self.cfg.chunk.max(ALIGN),
+            read_delay: self.cfg.read_delay,
+            source: SourceWait::new(version),
         };
         stream.run(&job)
     }
@@ -1342,6 +1348,50 @@ struct Stream<S> {
     bufs: Vec<AlignedBuf>,
     /// Size of each read-ahead buffer.
     chunk: usize,
+    /// See [`SenderConfig::read_delay`].
+    read_delay: Duration,
+    source: SourceWait,
+}
+
+/// How often a stream says how long it waited for the source.
+const TELL_WAIT: Duration = Duration::from_secs(1);
+
+/// While nothing at all comes from the source, it is said this many times
+/// only: a receiver must still notice a sender that hangs.
+const MOST_STUCK: u32 = 10;
+
+/// How long a stream had nothing to send because of the source, until the
+/// receiver is told (see [`Msg::SourceWait`]).
+struct SourceWait {
+    /// The receiver knows the message.
+    tells: bool,
+    waited: Duration,
+    told: Instant,
+}
+
+impl SourceWait {
+    fn new(version: u32) -> Self {
+        Self {
+            tells: version >= proto::SOURCE_WAIT_VERSION,
+            waited: Duration::ZERO,
+            told: Instant::now(),
+        }
+    }
+
+    fn since(&mut self, start: Instant) {
+        self.waited += start.elapsed();
+    }
+
+    /// Say so, if it is time to.
+    fn tell(&mut self, conn: &mut impl Write) -> Result<(), ProtoError> {
+        if !self.tells || self.told.elapsed() < TELL_WAIT {
+            return Ok(());
+        }
+        self.told = Instant::now();
+        let us = std::mem::take(&mut self.waited).as_micros();
+        let us = u64::try_from(us).unwrap_or(u64::MAX);
+        write_msg(conn, &Msg::SourceWait { us })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1496,6 +1546,9 @@ impl<S: Read + Write> Stream<S> {
             }
         };
         let path = job.path(&entry);
+        // Looking the file up and opening it is up to the source too: with
+        // small files, that is most of it.
+        let opening = Instant::now();
         if let Err(refusal) = unchanged(&path, &entry) {
             return Ok(Err(refusal));
         }
@@ -1513,6 +1566,8 @@ impl<S: Read + Write> Stream<S> {
                 )));
             }
         };
+
+        self.source.since(opening);
 
         // A resumed read hashes from the start but sends from `offset`.
         let whole = r.resume || (r.offset == 0 && r.len == entry.size);
@@ -1535,7 +1590,8 @@ impl<S: Read + Write> Stream<S> {
                 send_from: r.offset,
                 end,
             };
-            let reader = s.spawn(move || read_ahead(&file, range, whole, free_rx, full_tx));
+            let delay = self.read_delay;
+            let reader = s.spawn(move || read_ahead(&file, range, whole, delay, free_rx, full_tx));
             // Dropping both channel ends stops the reader if we stop early.
             let sent = self.send_pieces(job, r, &path, full_rx, free_tx);
             let (hash, free_rx) = reader
@@ -1550,9 +1606,13 @@ impl<S: Read + Write> Stream<S> {
 
         // The file must still match after reading, or the hash is of a
         // mixture of old and new contents.
+        let looking = Instant::now();
         if let Err(refusal) = unchanged(&path, &entry) {
             return Ok(Err(refusal));
         }
+        self.source.since(looking);
+        // Before the end: the receiver reads no further than that.
+        self.source.tell(&mut self.conn).map_err(StopOr::Proto)?;
         write_msg(&mut self.conn, &Msg::file_end(r.req, hash)).map_err(StopOr::Proto)?;
         job.stats.files_sent.fetch_add(1, Ordering::Relaxed);
         Ok(Ok(()))
@@ -1568,7 +1628,23 @@ impl<S: Read + Write> Stream<S> {
         free: mpsc::Sender<AlignedBuf>,
     ) -> Result<Result<(), Refusal>, StopOr> {
         let mut sent = r.offset;
-        for out in full.iter() {
+        let mut stuck = 0;
+        loop {
+            let waiting = Instant::now();
+            let out = full.recv_timeout(TELL_WAIT);
+            self.source.since(waiting);
+            let out = match out {
+                Ok(out) => out,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    stuck += 1;
+                    if stuck <= MOST_STUCK {
+                        self.source.tell(&mut self.conn).map_err(StopOr::Proto)?;
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            stuck = 0;
             let (buf, start, end) = match out {
                 ReadOut::Piece { buf, start, end } => (buf, start, end),
                 ReadOut::Hashing => {
@@ -1608,6 +1684,7 @@ impl<S: Read + Write> Stream<S> {
                 off += n;
                 sent += n as u64;
                 job.stats.bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
+                self.source.tell(&mut self.conn).map_err(StopOr::Proto)?;
                 if job.stats.stopped.load(Ordering::Relaxed) {
                     return Ok(Err(Refusal::Error(ErrorCode::Internal, STOPPED.into())));
                 }
@@ -1660,6 +1737,7 @@ fn read_ahead(
     file: &DirectFile,
     range: Range,
     whole: bool,
+    delay: Duration,
     free: mpsc::Receiver<AlignedBuf>,
     full: mpsc::SyncSender<ReadOut>,
 ) -> (Option<Digest>, mpsc::Receiver<AlignedBuf>) {
@@ -1683,6 +1761,9 @@ fn read_ahead(
         let Some(mut buf) = spare.take().or_else(|| free.recv().ok()) else {
             return (None, free);
         };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         let n = match file.read_at(&mut buf, pos) {
             Ok(n) => n,
             Err(e) => {
@@ -2017,9 +2098,16 @@ mod tests {
         }
 
         fn recv(&mut self) -> Got {
-            match self.fr.read(&mut self.conn).unwrap() {
-                Frame::Control(m) => Got::Msg(m),
-                Frame::Data(h, d) => Got::Data(h, d.to_vec()),
+            loop {
+                return match self.fr.read(&mut self.conn).unwrap() {
+                    // Comes now and then, between any others.
+                    Frame::Control(Msg::SourceWait { .. }) => {
+                        assert!(self.version >= proto::SOURCE_WAIT_VERSION);
+                        continue;
+                    }
+                    Frame::Control(m) => Got::Msg(m),
+                    Frame::Data(h, d) => Got::Data(h, d.to_vec()),
+                };
             }
         }
 

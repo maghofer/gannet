@@ -27,7 +27,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -42,9 +42,12 @@ use crate::journal::Journal;
 use crate::manifest::{FileId, FileMeta, ManifestEntry};
 use crate::proto::{self, Frame, FrameReader, Msg, ProtoError, WireIssue, write_msg};
 use crate::receiver::keep::{Ending, FileWork, Keeper, Kept, Part, Parts, Plan, Returning, Work};
+use crate::receiver::limit::{Judge, Limit};
 use crate::receiver::sink::PartialSink;
 use crate::receiver::tune::{Action, Tuner};
-use crate::receiver::write::{Block, Checkpoints, Lane, Pool, Shared, Try, WriteCmd, write_loop};
+use crate::receiver::write::{
+    Block, Checkpoints, Counted, Lane, Pool, Shared, Try, WriteCmd, write_loop,
+};
 use crate::secure::Wire;
 use crate::{Error, Result};
 
@@ -79,6 +82,8 @@ pub struct Progress {
     pub sender_job: AtomicU64,
     /// The other targets of the job wait for this one now.
     pub sets_pace: AtomicBool,
+    /// What limits the speed now, a [`Limit`]; see [`limit`](Self::limit).
+    limit: AtomicU8,
     cancel: AtomicBool,
     /// The file each stream is receiving now, by stream.
     current: Mutex<Vec<(u64, String)>>,
@@ -184,6 +189,18 @@ impl Progress {
     /// Whether [`cancel`](Self::cancel) was called.
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// What limits the speed now, if one thing clearly does. It is the same
+    /// for all targets of a job: [`Limit::Target`] says that one of them
+    /// does, and `sets_pace` which.
+    pub fn limit(&self) -> Option<Limit> {
+        Limit::from_u8(self.limit.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn set_limit(&self, limit: Option<Limit>) {
+        let limit = limit.map_or(0, |l| l as u8);
+        self.limit.store(limit, Ordering::Relaxed);
     }
 
     pub(super) fn add(counter: &AtomicU64, n: u64) {
@@ -742,21 +759,30 @@ pub fn receive_all<J: Journal + Send, F: DestFs + Send, P: PartialSink>(
 
     let results = std::thread::scope(|s| {
         // Neither a cancel nor targets that left must wait for a stalled
-        // read: shut the sockets down.
-        s.spawn(|| {
+        // read: shut the sockets down. The same thread keeps an eye on what
+        // the streams wait for.
+        let tells_wait = first.version >= proto::SOURCE_WAIT_VERSION;
+        let (feed, done, sockets) = (&feed, &done, &sockets);
+        s.spawn(move || {
+            // On one PC there is no network to blame.
+            let mut judge = Judge::new(tells_wait, tells_wait && !cfg.whole_drop);
             while !done.load(Ordering::Relaxed) {
                 if !any_live(shared) {
                     return sockets.shut_down();
                 }
                 std::thread::sleep(Duration::from_millis(50));
+                let writing = shared.iter().any(|t| t.live() && t.writes());
+                if let Some(limit) = feed.waits.look(&mut judge, writing) {
+                    shared.iter().for_each(|t| t.progress.set_limit(limit));
+                }
             }
         });
         // However this closure exits: a panic must not leave the others
         // waiting.
-        let _stop_watcher = SetOnDrop(&done);
+        let _stop_watcher = SetOnDrop(done);
         let mut abandon = Abandon {
-            feed: &feed,
-            sockets: &sockets,
+            feed,
+            sockets,
             armed: true,
         };
         let (tx, rx) = mpsc::channel::<Event>();
@@ -797,7 +823,7 @@ pub fn receive_all<J: Journal + Send, F: DestFs + Send, P: PartialSink>(
             Run {
                 scope: s,
                 dial: &dial,
-                feed: &feed,
+                feed,
                 targets: shared,
                 keepers: &mut keepers,
                 tx,
@@ -843,6 +869,33 @@ struct Feed {
     arrived: AtomicU64,
     /// Bytes that arrived and are not written yet.
     held: Arc<AtomicU64>,
+    waits: Waits,
+}
+
+/// What the streams of a job wait for, to tell what limits its speed.
+#[derive(Default)]
+struct Waits {
+    /// Streams that fetch something now, and those of them that wait until
+    /// a target takes what arrived.
+    fetching: AtomicU32,
+    for_target: AtomicU32,
+    /// How long the sender's streams waited for the source, in µs, as it
+    /// says.
+    source: AtomicU64,
+}
+
+impl Waits {
+    /// Note what is waited for now. Called many times a second, which is
+    /// enough to tell and costs the streams nothing.
+    fn look(&self, judge: &mut Judge, writing: bool) -> Option<Option<Limit>> {
+        judge.look(
+            Instant::now(),
+            self.fetching.load(Ordering::Relaxed),
+            self.for_target.load(Ordering::Relaxed),
+            writing,
+            || Duration::from_micros(self.source.swap(0, Ordering::Relaxed)),
+        )
+    }
 }
 
 /// A manifest batch, until every target said what it lacks of it.
@@ -1891,6 +1944,8 @@ impl NetLoop<'_> {
             return self.abort(e);
         }
         let mut got = 0u64;
+        let waits = &self.feed.waits;
+        let mut fetching = None;
         loop {
             if !self.retiring && self.feed.streams.try_retire() {
                 self.retiring = true;
@@ -1919,6 +1974,7 @@ impl NetLoop<'_> {
                 }
             }
             let Some((front_req, front)) = self.inflight.front() else {
+                fetching = None;
                 self.lanes.iter().for_each(StreamLane::leave_if_out);
                 if !self.retiring && !self.feed.listed.load(Ordering::Relaxed) && self.any_live() {
                     // The sender is still scanning; more files may come.
@@ -1928,9 +1984,11 @@ impl NetLoop<'_> {
                 let _ = self.conn.send(&Msg::Bye);
                 return StreamEnd::Idle;
             };
+            fetching.get_or_insert_with(|| Counted::new(&waits.fetching));
             let (front_req, remote, size) = (*front_req, front.entry.id, front.entry.size);
             if !self.active {
                 got = front.from();
+                let _waiting = Counted::new(&waits.for_target);
                 self.lanes.iter_mut().for_each(|l| l.open(front));
                 self.active = true;
             }
@@ -1940,6 +1998,7 @@ impl NetLoop<'_> {
                 return StreamEnd::Unwanted;
             }
             while self.feed.held.load(Ordering::Relaxed) > MOST_HELD && self.any_live() {
+                let _waiting = Counted::new(&waits.for_target);
                 std::thread::sleep(Duration::from_millis(1));
             }
             match self.conn.fr.read(&mut self.conn.stream) {
@@ -1959,7 +2018,9 @@ impl NetLoop<'_> {
                     // Hand the payload buffer itself to the writers.
                     let buf = self.conn.fr.take_buf(self.pool.buffer());
                     let block = self.pool.block(buf);
+                    let waiting = Counted::new(&waits.for_target);
                     self.lanes.iter_mut().for_each(|l| l.data(&block, got, n));
+                    drop(waiting);
                     drop(block);
                     got += n;
                     outstanding -= n;
@@ -1979,6 +2040,7 @@ impl NetLoop<'_> {
                 }
                 // The sender is hashing the part we already have.
                 Ok(Frame::Control(Msg::Hashing { req: r })) if r == front_req => {}
+                Ok(Frame::Control(Msg::SourceWait { us })) => Progress::add(&waits.source, us),
                 Ok(Frame::Control(Msg::FileEnd { req: r, hash })) if r == front_req => {
                     let Some(hash) = hash else {
                         return self.abort("whole-file read ended without hash");

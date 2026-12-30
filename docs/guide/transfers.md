@@ -7,8 +7,9 @@ selected, with its speed, files and log.
 
 **On this page:** [Pause, cancel and delete](#pause-cancel-and-delete) · [The
 queue](#the-queue) · [After an interruption](#after-an-interruption) · [If files
-fail](#if-files-fail) · [What the lower part shows](#what-the-lower-part-shows) · [Transfers
-to several targets](#transfers-to-several-targets) · [Notices](#notices) · [Keys](#keys)
+fail](#if-files-fail) · [What the lower part shows](#what-the-lower-part-shows) · [What
+limits the speed](#what-limits-the-speed) · [Transfers to several
+targets](#transfers-to-several-targets) · [Notices](#notices) · [Keys](#keys)
 
 ![The gannet window with a running copy and two finished ones](../images/window.png)
 
@@ -91,6 +92,26 @@ tried again at the end.
 - **Log.** Says when each file was in place and how long it took. It groups the frames of
   a sequence by the thousand, and other files after the first 30. Files that took 5
   seconds or more always have a line of their own.
+
+## What limits the speed
+
+While files are copied, the line with the speed also names the slow part, once one is
+clearly slower than the rest. The other parts wait for it, so only a change there makes
+the copy faster.
+
+| It says | The slow part is |
+| --- | --- |
+| **limited by the source** | Reading the files. With many small files, that is mostly finding and opening them. |
+| **limited by the network** | The connection between the two PCs, such as Wi-Fi or a slow port. |
+| **limited by the target** | Writing the files. Of [several targets](copying.md#several-targets), the slowest says "sets the pace". |
+
+- It says nothing if no part stands out, or if the copy has only just begun.
+- A network share counts as source or target, together with the network to it.
+- In a copy from another PC, both PCs need a gannet newer than 0.10.6 to name the source
+  or the network.
+
+In the terminal, `gannet copy` shows it as `limit: source`, `limit: network` or
+`limit: target`.
 
 ## Transfers to several targets
 
