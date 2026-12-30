@@ -1,22 +1,27 @@
-<div align="left">
-    <picture>
-        <img alt="gannet: the name beside a drawing of a gannet's face" src="docs/images/banner.png">
-    </picture>
+<div align="center">
 
-<h1>gannet</h1>
+![gannet: the name beside a drawing of a gannet's face](docs/images/banner.png)
+
+**gannet copies files and folders on one PC, or directly between PCs on your network,
+and&nbsp;checks&nbsp;every&nbsp;file&nbsp;it&nbsp;copies.**
+
+It is made for large amounts of data: terabytes of footage, long image sequences,
+very&nbsp;large&nbsp;single&nbsp;files.
+
+[Installation](#installation) &nbsp;·&nbsp;
+[Guide](docs/guide.md) &nbsp;·&nbsp;
+[Copy between PCs](docs/guide/between-pcs.md) &nbsp;·&nbsp;
+[Command line](docs/guide/command-line.md) &nbsp;·&nbsp;
+[Troubleshooting](docs/guide/troubleshooting.md) &nbsp;·&nbsp;
+[Releases](https://github.com/maghofer/gannet/releases)
 
 [![Latest release](https://img.shields.io/github/v/release/maghofer/gannet?style=flat-square)](https://github.com/maghofer/gannet/releases)
 [![Tests](https://img.shields.io/github/actions/workflow/status/maghofer/gannet/ci.yml?branch=main&label=tests&style=flat-square)](https://github.com/maghofer/gannet/actions/workflows/ci.yml)
 [![MIT OR Apache-2.0 Licensed](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-brightgreen.svg?style=flat-square)](#license)
 
-</div>
-
-gannet copies files and folders on one PC, or directly between PCs on your network,
-and checks every file it copies. It is made for large amounts of data: terabytes of
-footage, long image sequences, very large single files. It is not a sync tool or a
-backup program.
-
 ![The gannet window with a running copy and two finished ones](docs/images/window.png)
+
+</div>
 
 ## What it does
 
