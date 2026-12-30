@@ -183,6 +183,11 @@ impl<'a> Shared<'a> {
         self.since.elapsed().saturating_sub(beat) > limit
     }
 
+    /// Whether something is being written there now.
+    pub fn writes(&self) -> bool {
+        self.busy.load(Ordering::Relaxed) > 0
+    }
+
     fn at_work(&self) -> Counted<'_> {
         self.touch();
         Counted::new(&self.busy)
@@ -225,10 +230,10 @@ impl Drop for OutOnPanic<'_> {
 }
 
 /// Counts one more while it lives.
-struct Counted<'a>(&'a AtomicU32);
+pub(super) struct Counted<'a>(&'a AtomicU32);
 
 impl<'a> Counted<'a> {
-    fn new(n: &'a AtomicU32) -> Self {
+    pub fn new(n: &'a AtomicU32) -> Self {
         n.fetch_add(1, Ordering::AcqRel);
         Self(n)
     }

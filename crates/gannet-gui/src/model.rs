@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use gannet_api::text::{duration, human_bytes, thousands};
 use gannet_api::v1::{
     AgentInfo, CheckResult, DeviceList, DropList, FailedFile, JobState, JobStatus, PairingList,
-    PreviewPage, TrustedList,
+    PreviewPage, SpeedLimit, TrustedList,
 };
 
 use crate::speed_graph::SpeedGraph;
@@ -1103,6 +1103,34 @@ pub fn list_share(job: &JobStatus) -> Option<f32> {
     })
 }
 
+/// What limits the speed of a copy that runs, if one thing clearly does, and
+/// the same in a sentence. `several`: it has more than one target.
+pub fn speed_limit(job: &JobStatus, several: bool) -> Option<(&'static str, &'static str)> {
+    if !is_running(job) || read_back_share(job).is_some() || list_share(job).is_some() {
+        return None;
+    }
+    Some(match job.limited_by() {
+        SpeedLimit::Unspecified => return None,
+        SpeedLimit::Source => (
+            "limited by the source",
+            "Reading the source is the slow part: the rest of the copy could go faster",
+        ),
+        SpeedLimit::Network => (
+            "limited by the network",
+            "The network is the slow part: the rest of the copy could go faster",
+        ),
+        SpeedLimit::Target if several => (
+            "limited by the targets",
+            "Writing to the targets is the slow part: the rest of the copy could go faster. The \
+             slowest target says that it sets the pace",
+        ),
+        SpeedLimit::Target => (
+            "limited by the target",
+            "Writing to the target is the slow part: the rest of the copy could go faster",
+        ),
+    })
+}
+
 /// Bytes read, of all to be read, for the checksum list that is being made:
 /// of files that were there before the copy.
 pub fn list_bytes(job: &JobStatus) -> Option<(u64, u64)> {
@@ -1990,6 +2018,27 @@ mod tests {
         assert_eq!(row.speed, "1.2 GB/s");
         assert_eq!(row.streams, "3");
         assert!((row.percent - 25.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_slow_part_is_named_only_while_files_come_in() {
+        let mut job = JobStatus {
+            state: JobState::Running as i32,
+            bytes_total: 100,
+            bytes_done: 50,
+            ..Default::default()
+        };
+        assert_eq!(speed_limit(&job, false), None);
+        job.set_limited_by(SpeedLimit::Target);
+        let text = |job: &JobStatus, several| speed_limit(job, several).map(|(t, _)| t);
+        assert_eq!(text(&job, false), Some("limited by the target"));
+        assert_eq!(text(&job, true), Some("limited by the targets"));
+        // Reading back says itself what goes on.
+        (job.bytes_done, job.bytes_to_read_back) = (100, 100);
+        assert_eq!(text(&job, false), None);
+        job.bytes_to_read_back = 0;
+        job.state = JobState::Paused as i32;
+        assert_eq!(text(&job, false), None);
     }
 
     #[test]

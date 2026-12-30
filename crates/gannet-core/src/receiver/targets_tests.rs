@@ -46,6 +46,11 @@ fn content(path: &str, len: usize) -> Vec<u8> {
 
 impl Source {
     fn new(files: &[(&str, usize)]) -> Self {
+        Self::reading(files, Duration::ZERO)
+    }
+
+    /// Each read of a file takes at least `delay`.
+    fn reading(files: &[(&str, usize)], delay: Duration) -> Self {
         let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let dir = tmp.path().join("src");
         let files: BTreeMap<_, _> = files
@@ -60,6 +65,7 @@ impl Source {
         let mut cfg = SenderConfig {
             chunk: 16 << 10,
             manifest_batch: 7,
+            read_delay: delay,
             ..Default::default()
         };
         cfg.exports.insert("src".into(), dir.clone());
@@ -667,6 +673,87 @@ fn a_slow_target_is_said_to_set_the_pace() {
         assert_eq!(told.join().unwrap(), [false, true], "which one is slow");
     });
     assert_eq!(b.files(), src.files);
+}
+
+/// How long 16 KB or less take where it is slow: the file takes at least 5 s.
+const SLOW_STEP: Duration = Duration::from_millis(8);
+const SLOW_FILE: [(&str, usize); 1] = [("a.mov", 10_000_000)];
+
+/// What is said first to limit the speed; the copy is stopped then.
+fn limit_of(src: &Source, target: &mut Folder) -> Option<Limit> {
+    let (progress, done) = (Arc::clone(target.progress()), AtomicBool::new(false));
+    std::thread::scope(|s| {
+        let told = s.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                if let Some(limit) = progress.limit() {
+                    progress.cancel();
+                    return Some(limit);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None
+        });
+        let _ = run(src, &mut [target], &config());
+        done.store(true, Ordering::Relaxed);
+        told.join().unwrap()
+    })
+}
+
+#[test]
+fn a_slow_source_is_said_to_limit_the_speed() {
+    let src = Source::reading(&SLOW_FILE, SLOW_STEP);
+    let mut a = Folder::new(&src, "a");
+    assert_eq!(limit_of(&src, &mut a), Some(Limit::Source));
+}
+
+#[test]
+fn a_slow_target_is_said_to_limit_the_speed() {
+    let src = Source::new(&SLOW_FILE);
+    let slow = Fault {
+        slow: SLOW_STEP,
+        ..Default::default()
+    };
+    let mut a = Folder::faulty(&src, "a", slow);
+    assert_eq!(limit_of(&src, &mut a), Some(Limit::Target));
+}
+
+#[test]
+fn a_slow_network_is_said_to_limit_the_speed() {
+    let mut src = Source::new(&SLOW_FILE);
+    src.remote.addr = slow_way_to(src.remote.addr);
+    let mut a = Folder::new(&src, "a");
+    assert_eq!(limit_of(&src, &mut a), Some(Limit::Network));
+}
+
+/// A network that lets little through from `sender`.
+fn slow_way_to(sender: SocketAddr) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pass = |mut from: TcpStream, mut to: TcpStream, delay: Duration| {
+        std::thread::spawn(move || {
+            let mut buf = vec![0; 16 << 10];
+            while let Ok(n) = from.read(&mut buf)
+                && n > 0
+                && to.write_all(&buf[..n]).is_ok()
+            {
+                std::thread::sleep(delay);
+            }
+            let _ = to.shutdown(std::net::Shutdown::Both);
+        });
+    };
+    std::thread::spawn(move || {
+        for near in listener.incoming() {
+            let near = near.unwrap();
+            let far = TcpStream::connect(sender).unwrap();
+            pass(
+                near.try_clone().unwrap(),
+                far.try_clone().unwrap(),
+                Duration::ZERO,
+            );
+            pass(far, near, SLOW_STEP);
+        }
+    });
+    addr
 }
 
 /// Pausing one target: the others go on, and it ends at once, not only when

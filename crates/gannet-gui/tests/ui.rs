@@ -227,6 +227,7 @@ impl FakeAgent {
             bytes_done: 1_000 + self.copied.load(std::sync::atomic::Ordering::Relaxed) as u64,
             elapsed_ms: 1_000,
             streams: 2,
+            limited_by: gannet_api::v1::SpeedLimit::Network as i32,
             ..Default::default()
         }
     }
@@ -1071,6 +1072,7 @@ async fn shows_the_agents_job_and_cancels_it(cx: &mut TestAppContext) {
                 .find_by_label("2 conflicts · 2 of 4 verified")
                 .visible()
         );
+        assert!(window.find_by_label("limited by the network").visible());
     })
     .unwrap();
 

@@ -1029,6 +1029,23 @@ message JobStatus {
   MoveState move_state = 47;
   // While it runs: the other targets of the same copy wait for this one.
   bool sets_pace = 48;
+  // While it runs: what limits the speed, if one thing clearly does. All
+  // targets of a copy say the same; `sets_pace` tells which target it is.
+  SpeedLimit limited_by = 60;
+}
+
+// The slow part of a copy, which the others wait for.
+enum SpeedLimit {
+  // Nothing stands out, or not known yet: also when the sending PC has a
+  // gannet too old to tell.
+  SPEED_LIMIT_UNSPECIFIED = 0;
+  // Reading the source.
+  SPEED_LIMIT_SOURCE = 1;
+  // The network between two PCs. Never said of a copy on one PC, not even
+  // with a network share: that is part of the source or the target.
+  SPEED_LIMIT_NETWORK = 2;
+  // Writing to a target.
+  SPEED_LIMIT_TARGET = 3;
 }
 
 // A move to several targets deletes an original once all targets have it.

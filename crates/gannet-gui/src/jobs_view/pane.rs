@@ -157,6 +157,7 @@ impl JobsView {
             }];
             facts.extend(Some(row.speed.clone()).filter(|s| !s.is_empty()));
             facts.extend(time_left_with(job, speed).map(time_left_text));
+            let limit = crate::model::speed_limit(job, self.is_listed_target(card));
             let mut how = Vec::new();
             if job.streams > 0 {
                 how.push(format!(
@@ -183,6 +184,15 @@ impl JobsView {
                         .child(format!("{:.0}%", row.percent.floor())),
                 )
                 .child(div().min_w_0().truncate().child(facts.join(" · ")))
+                .children(limit.map(|(text, why)| {
+                    div()
+                        .id(SharedString::from(format!("speed-limit-{id}")))
+                        .test_support()
+                        .aria_label(text)
+                        .flex_none()
+                        .child(format!("· {text}"))
+                        .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
+                }))
                 .child(div().flex_1())
                 .child(div().flex_none().text_color(dim).child(how.join(" · ")))
                 .into_any_element();
