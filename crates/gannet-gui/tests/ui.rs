@@ -3172,13 +3172,7 @@ async fn files_are_checked_against_a_list(cx: &mut TestAppContext) {
         label_of(cx, handle, "job-stats-9"),
         "1 changed, 1 missing, 1,198 OK"
     );
-    for of_copies in [
-        "save-checksums-9",
-        "copy-again-9",
-        "resume-9",
-        "tab-setup",
-        "tab-options",
-    ] {
+    for of_copies in ["save-checksums-9", "copy-again-9", "resume-9"] {
         assert!(!shown(cx, handle, of_copies), "{of_copies}");
     }
     // Nor by another way.
@@ -3484,6 +3478,49 @@ async fn the_files_and_log_tabs_show_the_jobs_files_and_events(cx: &mut TestAppC
     settle(cx);
     assert!(shown(cx, handle, "detail-log"));
     assert!(!shown(cx, handle, "files-count"));
+}
+
+/// Details names a few failed files. Of many it counts the reasons, and its
+/// button lists the files themselves: those of the Files tab that need a look.
+#[gpui_kit::test]
+async fn details_leads_from_many_failed_files_to_the_files_tab(cx: &mut TestAppContext) {
+    let (handle, view, agent) = open(cx, "manyfailed", RecentPeers::load(None)).await;
+    let failed = |n: usize| FailedFile {
+        path: format!("r/{n:04}.dpx"),
+        reason: "hash mismatch".into(),
+    };
+    agent.more.lock().unwrap().push(JobStatus {
+        id: 12,
+        failed: (0..120).map(failed).collect(),
+        conflicts: Vec::new(),
+        conflict_files: Vec::new(),
+        ..agent.done_job()
+    });
+    pump(cx, &view, |v| v.has_jobs());
+    let show = |cx: &mut TestAppContext, id| {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |v, cx| v.open_detail(id, window, cx));
+        })
+        .unwrap();
+        settle(cx);
+    };
+    show(cx, 5);
+    assert!(shown(cx, handle, "detail-body"));
+    assert!(!shown(cx, handle, "failed-in-files"), "one file is named");
+
+    show(cx, 12);
+    wait_until(cx, "the button", |cx| shown(cx, handle, "failed-in-files"));
+    // The list to take elsewhere has them all.
+    click(cx, handle, "failed-copy");
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.map(|list| list.lines().count()), Some(120));
+    click(cx, handle, "failed-in-files");
+    let detail = cx.read(|cx| view.read(cx).job_detail().clone());
+    wait_until(cx, "only problems", |cx| {
+        cx.read(|cx| detail.read(cx).files().1 == 3)
+    });
+    assert!(shown(cx, handle, "files-count"));
+    assert!(!shown(cx, handle, "detail-body"));
 }
 
 /// While a copy runs, the files being copied stay at the top of the Files

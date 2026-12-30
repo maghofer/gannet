@@ -49,11 +49,14 @@ tries it once more at the end of the copy. When the copy has ended, **Details** 
   the first try failed. If this happens often, a disk, a cable or the network may be
   faulty.
 
+If one of these lists has more than 8 files, **Details** says how many had which reason.
+
 What you can do:
 
 - **Retry failed** copies only the failed files again. In the terminal, it is
   `gannet resume ID`.
-- **Copy list** puts the files and reasons on the clipboard, for a message or a
+- **Show in Files** lists every failed file. It is there when **Details** names only some.
+- **Copy list** puts all files and reasons on the clipboard, for a message or a
   spreadsheet.
 
 A damaged file is deleted, so it never stays at the target under its real name. A file
@@ -66,6 +69,8 @@ tried again at the end.
   runs out of the top, and **peak** says how fast it was.
 - **Files.** Each file on its way has a bar. With **Read back** on, the bar turns green
   while the file is read again. **Needs a look** shows only files with a problem.
+- **Details.** What needs a decision comes first. Below it are the result and, beside it,
+  the options the transfer was started with.
 - **Log.** Says when each file was in place and how long it took. It groups the frames of
   a sequence by the thousand, and other files after the first 30. Files that took 5
   seconds or more always have a line of their own.
@@ -76,8 +81,8 @@ A transfer to [several targets](copying.md#several-targets) is one row, such as 
 targets, 1 failed". It says **Verified** only once all targets are.
 
 The lower part lists the targets, each with its progress, speed, time and free space, and
-its own **Pause**, **Cancel** and **Resume**. Click a target to see its files, log and
-options.
+its own **Pause**, **Cancel** and **Resume**. Click a target to see its files, details
+and log.
 
 The buttons above the table are about all targets together. **Open folder** opens the
 selected one.
