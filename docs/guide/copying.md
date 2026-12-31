@@ -100,10 +100,10 @@ target since. gannet notices a change by the file's size or time.
 **Files & Filters…** under **From** shows the folders as a tree. Untick what you don't
 want, or leave files out by:
 
-- type or name, with patterns such as `*.dpx`
-- frame range
+- name or type, with patterns such as `*.dpx`
 - size
 - modification date, on this PC's clock
+- frame range, under **Advanced**
 
 This also works when the target is another PC: that PC is offered only the rest.
 

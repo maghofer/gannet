@@ -1885,9 +1885,17 @@ async fn files_and_filters_shows_what_a_filter_leaves_out_and_applies_it(cx: &mu
     assert!(shown(cx, handle, "files-tick-0:"));
     assert!(shown(cx, handle, "files-notes"));
 
+    // The names to leave out or copy are there at once, the frame range is
+    // under Advanced.
+    let id = |field: Field| format!("files-{}", field.index());
+    assert!(shown(cx, handle, &id(Field::Exclude)));
+    assert!(shown(cx, handle, &id(Field::Include)));
+    assert!(!shown(cx, handle, &id(Field::Frames)));
+
     // Leave out .txt with its chip and set a frame range: the sound stays.
     click(cx, handle, "files-type-txt");
-    type_into(cx, handle, "files-7".into(), "1-2");
+    click(cx, handle, "files-advanced");
+    type_into(cx, handle, id(Field::Frames).into(), "1-2");
     wait_until(cx, "the filtered counts", |cx| {
         cx.read(|cx| dialog.read(cx).page().is_some_and(|p| p.included == 3))
     });
@@ -1918,6 +1926,10 @@ async fn files_and_filters_shows_what_a_filter_leaves_out_and_applies_it(cx: &mu
         assert_eq!(d.filters_set(), 2);
     });
     assert!(!shown(cx, handle, "files-dialog"), "Apply closes it");
+
+    // Opened again, Advanced is open: a frame range is set.
+    click(cx, handle, &format!("chip-more-{draft}"));
+    assert!(shown(cx, handle, &id(Field::Frames)));
 }
 
 #[gpui_kit::test]
