@@ -2,12 +2,12 @@
 //! filters that pick them.
 //!
 //! Primary task: untick what should not be copied in a tree of the folders,
-//! or narrow it down by rules (file types, a frame range, size, date), and
-//! see at once what that does: counts before and after, and the files, with
-//! why each one is left out. Typed patterns are under Advanced. The agent
-//! lists the sources in the background; counts update while it does, and
-//! nothing waits for it. Apply puts the filters on the draft; Cancel (or
-//! Escape) keeps it as it was.
+//! or narrow it down by rules (names, file types, size, date), and see at
+//! once what that does: counts before and after, and the files, with why
+//! each one is left out. A frame range is under Advanced. The agent lists
+//! the sources in the background; counts update while it does, and nothing
+//! waits for it. Apply puts the filters on the draft; Cancel (or Escape)
+//! keeps it as it was.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -49,21 +49,16 @@ const PAGE: u64 = 200;
 /// File types shown as chips.
 const MAX_TYPES: usize = 16;
 
-/// The filter fields typed into: the frame range, the rest under Advanced.
+/// The filter fields typed into: the names, the rest under Advanced.
 const FIELDS: [Field; 5] = [
-    Field::Frames,
     Field::Exclude,
     Field::Include,
+    Field::Frames,
     Field::MinSize,
     Field::MaxSize,
 ];
 /// The fields under Advanced.
-const ADVANCED: [Field; 4] = [
-    Field::Exclude,
-    Field::Include,
-    Field::MinSize,
-    Field::MaxSize,
-];
+const ADVANCED: [Field; 3] = [Field::Frames, Field::MinSize, Field::MaxSize];
 /// Sizes offered, as the field takes them.
 const SIZES: [(&str, &str); 5] = [
     ("", "Any"),
@@ -274,15 +269,7 @@ impl FilesDialog {
                 this.changed(Duration::ZERO, window, cx);
             }),
         );
-        let advanced = !values.get(Field::Include).trim().is_empty()
-            || values.get(Field::Exclude).split(';').any(|p| {
-                // Anything but a file type, which has its chip.
-                let p = p.trim();
-                !p.is_empty()
-                    && !p
-                        .strip_prefix("*.")
-                        .is_some_and(|e| !e.contains(['*', '/']))
-            })
+        let advanced = !values.get(Field::Frames).trim().is_empty()
             || [Field::MinSize, Field::MaxSize]
                 .iter()
                 .any(|f| !SIZES.iter().any(|(s, _)| same_size(s, values.get(*f))));
@@ -663,6 +650,13 @@ impl FilesDialog {
             .child(
                 v_flex()
                     .gap_2()
+                    .child(heading("Names"))
+                    .child(self.field(Field::Exclude, "Leave out (patterns, separated by ;)", cx))
+                    .child(self.field(Field::Include, "Only these (patterns)", cx)),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
                     .child(heading("File types"))
                     .child(
                         h_flex()
@@ -687,21 +681,6 @@ impl FilesDialog {
                                 .child(format!("and {more_types} more types")),
                         )
                     }),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(heading("Frame range"))
-                    .child(self.field(Field::Frames, "First-last frame, from the file names", cx))
-                    .child(
-                        Checkbox::new("files-keep-other")
-                            .label("Keep sound, ALE, CDL and other files")
-                            .checked(!self.values.frames_only)
-                            .on_click(cx.listener(|this, checked: &bool, window, cx| {
-                                this.values.frames_only = !*checked;
-                                this.changed(Duration::ZERO, window, cx);
-                            })),
-                    ),
             )
             .child(
                 v_flex()
@@ -753,15 +732,21 @@ impl FilesDialog {
                                 .w_full()
                                 .gap_2()
                                 .child(self.field(
-                                    Field::Exclude,
-                                    "Leave out names (patterns, separated by ;)",
+                                    Field::Frames,
+                                    "Frame range, first-last, from the file names",
                                     cx,
                                 ))
-                                .child(self.field(
-                                    Field::Include,
-                                    "Only these names (patterns)",
-                                    cx,
-                                ))
+                                .child(
+                                    Checkbox::new("files-keep-other")
+                                        .label("Keep sound, ALE, CDL and other files")
+                                        .checked(!self.values.frames_only)
+                                        .on_click(cx.listener(
+                                            |this, checked: &bool, window, cx| {
+                                                this.values.frames_only = !*checked;
+                                                this.changed(Duration::ZERO, window, cx);
+                                            },
+                                        )),
+                                )
                                 .child(
                                     h_flex()
                                         .gap_2()
