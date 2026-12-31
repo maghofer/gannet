@@ -59,9 +59,18 @@ mod tests {
     use std::io::Read as _;
     use std::os::fd::FromRawFd as _;
     use std::process::{Child, Command, Stdio};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
     use super::*;
+
+    /// The tests here run in threads of one program, and the calls are about
+    /// all that it has open. So one at a time: a pipe that another test
+    /// closes meanwhile makes `keep_from_children` fail.
+    fn alone() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// A pipe as an AppImage's runtime makes it: passed on.
     fn pipe() -> (File, File) {
@@ -76,8 +85,10 @@ mod tests {
     fn ends_before(mut child: Child, (mut read, write): (File, File)) -> bool {
         drop(write);
         let (tell, told) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tell.send(read.read(&mut [0]).unwrap()));
-        let ended = told.recv_timeout(Duration::from_secs(10)) == Ok(0);
+        // The thread hands the pipe back, so it is closed here and not some
+        // time after the test.
+        std::thread::spawn(move || tell.send((read.read(&mut [0]).unwrap(), read)));
+        let ended = matches!(told.recv_timeout(Duration::from_secs(10)), Ok((0, _)));
         let runs = child.try_wait().unwrap().is_none();
         child.kill().unwrap();
         child.wait().unwrap();
@@ -86,6 +97,7 @@ mod tests {
 
     #[test]
     fn children_do_not_get_what_is_kept_from_them() {
+        let _alone = alone();
         let pipe = pipe();
         keep_from_children().unwrap();
         let child = Command::new("sleep").arg("60").spawn().unwrap();
@@ -102,6 +114,7 @@ mod tests {
 
     #[test]
     fn a_program_can_close_what_it_got() {
+        let _alone = alone();
         let pipe = pipe();
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact"])
